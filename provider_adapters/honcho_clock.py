@@ -100,6 +100,10 @@ def register(root, container, endpoint, processes):
 
 def verify_adoption(root, value, *, role):
     _, config = load(root)
+    return _check_adoption(root, config, value, role)
+
+
+def _check_adoption(root, config, value, role):
     expected = config['python_clock']
     if (value.get('protocol') != expected['protocol'] or value.get('version') != expected['version'] or
             value.get('python_sha256') != expected['python_sha256'] or
@@ -616,10 +620,8 @@ def wait_for_batch(root, acknowledgments, roles):
 
 
 def audit_evidence(root, declared):
-    if declared=='honcho-wall-clock-v4':
-        from .honcho_split_clock_v4_audit import audit_evidence as historical
-        return historical(root,declared)
-    """Offline/publication validation; it does not need a running native DB."""
+    """Verify published evidence using the conditions recorded for that clock version."""
+    legacy_split_clock = declared == 'honcho-wall-clock-v4'
     errors = []
     def check(value, message):
         if not value: errors.append(message)
@@ -670,7 +672,7 @@ def audit_evidence(root, declared):
         steps = (root/'provider-clock-steps.jsonl').read_text().splitlines()
         check(bool(steps), 'Honcho clock has no observed advances')
         reopen=root/'diagnostic-store-reopen.json'
-        if reopen.exists() and json.loads(reopen.read_text()).get('scored') is True:
+        if steps and not legacy_split_clock and reopen.exists() and json.loads(reopen.read_text()).get('scored') is True:
             # Startup now observes the reopened service, while the append-only
             # step log still begins at the original service. Anchor that old
             # prefix to its actual DB observation, not the later startup time.
@@ -709,12 +711,15 @@ def audit_evidence(root, declared):
             if declared in ('honcho-wall-clock-v2','honcho-wall-clock-v3','honcho-wall-clock-v4', VERSION) and step.get('horizon'):
                 check(target <= instant(step['horizon']), 'Honcho clock advanced past checkpoint horizon')
             previous, previous_real = after, real
-        if declared == VERSION:
+        if legacy_split_clock or declared == VERSION:
             check(config['python_clock']['tls_clock']=='real' and config['python_clock']['os_clock']=='real',
                   'Honcho split clock declaration differs')
-            for role,pid in config['processes'].items():
-                check(startup['python_adoptions'][role]['pid']==pid,'Honcho native Python clock PID differs')
-                verify_adoption(root,startup['python_adoptions'][role],role=role)
+            if declared == VERSION and config['processes']:
+                _, config = load(root)
+            for role, pid in config['processes'].items():
+                adoption = startup['python_adoptions'][role]
+                check(adoption['pid'] == pid, 'Honcho native Python clock PID differs')
+                _check_adoption(root, config, adoption, role)
         if declared in ('honcho-wall-clock-v2','honcho-wall-clock-v3','honcho-wall-clock-v4', VERSION):
             for path in (root/'turns').glob('**/turn.json'):
                 turn = json.loads(path.read_text())
@@ -722,6 +727,10 @@ def audit_evidence(root, declared):
                 if declared == VERSION:
                     from pacbench.provider_clock import audit_witness
                     audit_witness(root,turn,config)
+                elif legacy_split_clock:
+                    adoption = observed.get('python_clock') or {}
+                    check(adoption.get('state') == 'pass', 'Honcho turn lacks verified Python clock adoption')
+                    _check_adoption(root, config, adoption['adoption'], 'hermes')
                 check(observed.get('version') == declared, 'Honcho turn lacks native clock observation')
                 actual = instant(observed['actual_start_at'])
                 requested = instant(observed['requested_at'])

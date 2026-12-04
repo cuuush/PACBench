@@ -321,7 +321,7 @@ def test_unsupported_freezer_runs_native_time_only_when_running_unpaused_is_veri
         assert row['pause_failure']['inspection']=={'Running':True,'Paused':False}
         assert datetime.fromisoformat(row['provider_finished_at'])>datetime.fromisoformat(row['provider_started_at'])
     assert provider.path.read_bytes()==offset
-@pytest.mark.parametrize('declared', ['honcho-wall-clock-v3', 'honcho-wall-clock-v5'])
+@pytest.mark.parametrize('declared', ['honcho-wall-clock-v3', 'honcho-wall-clock-v4', 'honcho-wall-clock-v5'])
 def test_clock_audit_keeps_versioned_hash_and_v3_overhead_semantics(tmp_path, declared):
     from pacbench.evidence_store import save
     from pacbench.provider_clock import LEGACY_LIBRARY_SHA256
@@ -333,7 +333,7 @@ def test_clock_audit_keeps_versioned_hash_and_v3_overhead_semantics(tmp_path, de
     startup = {'version': declared, 'library_sha256': expected_hash,
         'provider_at': now.isoformat(), 'api_date': now.isoformat(), 'db_at': now.isoformat(),
         'real_at': now.isoformat(), 'monotonic': 'real'}
-    if declared==clock.VERSION:
+    if declared in ('honcho-wall-clock-v4', clock.VERSION):
         config.update(python_clock={'os_clock':'real','tls_clock':'real'},processes={})
         startup['python_adoptions']={}
     save(tmp_path/'provider-clock.json', config)
@@ -343,6 +343,22 @@ def test_clock_audit_keeps_versioned_hash_and_v3_overhead_semantics(tmp_path, de
         'db_after': now.isoformat(), 'pre_step': idle_snapshot()}
     (tmp_path/'provider-clock-steps.jsonl').write_text(json.dumps(overhead)+'\n')
     assert clock.audit_evidence(tmp_path, declared) == []
+    if declared == 'honcho-wall-clock-v4':
+        from provider_adapters.honcho_split_clock_v4_audit import audit_evidence as audit_v4
+        config['python_clock'].update(protocol='v4',version='4',python_sha256='py',
+            extensions_by_abi={'native':'extension'},bootstrap_sha256='bootstrap')
+        adoption={'protocol':'v4','version':'4','python_sha256':'py','abi':'native','extension_sha256':'extension',
+            'bootstrap_sha256':'bootstrap','clock_file':str(tmp_path/'provider-clock/offset'),
+            'os_clock':'real','tls_clock':'real','role':'hermes'}
+        turn={'at':now.isoformat(),'provider_clock':{'version':declared,'requested_at':now.isoformat(),
+            'actual_start_at':now.isoformat(),'role':'scripted','python_clock':{'state':'pass','adoption':adoption}}}
+        save(tmp_path/'provider-clock.json', config)
+        save(tmp_path/'turns/check/turn.json',turn)
+        assert audit_v4(tmp_path,declared)==[]
+        adoption['role']='unrelated'
+        save(tmp_path/'turns/check/turn.json',turn)
+        assert audit_v4(tmp_path,declared)
+        (tmp_path/'turns/check/turn.json').unlink()
     config['library_sha256'] = LEGACY_LIBRARY_SHA256 if declared == 'honcho-wall-clock-v5' else LIBRARY_SHA256
     startup['library_sha256'] = config['library_sha256']
     save(tmp_path/'provider-clock.json', config)

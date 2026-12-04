@@ -33,6 +33,16 @@ def wait_for_exit(row, deadline):
     return not alive(row)
 
 
+def wait_child(proc, timeout):
+    """Wait for the kernel's exit notification, then reap the directly owned child."""
+    row = identity(proc.pid)
+    if row is None or proc.poll() is not None:
+        return proc.wait(timeout=timeout)
+    deadline = time.monotonic() + timeout
+    wait_for_exit(row, deadline)
+    return proc.wait(timeout=max(0, deadline - time.monotonic()))
+
+
 def cleanup_run_processes(root: Path, grace_s: float = 3, *, directories=None) -> list[dict]:
     """Stop leftover CLI workers in the specified run-owned working directories."""
     roots = tuple(str(p.resolve()) for p in (directories or (root,)))
@@ -113,8 +123,6 @@ def check_stop(path=None):
 
 def communicate_until_stop(proc, *, timeout, env):
     """Reap a native CLI promptly after admission/operator stop, keeping timeouts bounded."""
-    import subprocess
-    import time
     marker=env.get('PACBENCH_STOP_FILE')
     deadline=time.monotonic()+timeout
     while True:
@@ -128,7 +136,7 @@ def communicate_until_stop(proc, *, timeout, env):
         if remaining<=0:
             proc.kill();out,err=proc.communicate()
             raise subprocess.TimeoutExpired(proc.args,timeout,output=out,stderr=err)
-        try:return proc.communicate(timeout=min(.2,remaining))
+        try:return proc.communicate(timeout=min(.2,remaining) if marker else remaining)
         except subprocess.TimeoutExpired:pass
 
 

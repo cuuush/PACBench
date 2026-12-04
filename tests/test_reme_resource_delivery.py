@@ -147,3 +147,63 @@ def test_terminal_job_without_an_item_wakes_the_exact_submitter(tmp_path, monkey
     assert not result['ready'] and result['native_result']['response']['success'] is False
     assert 'without a result' in result['readiness']
     assert not list(receipts.glob('*.fifo'))
+
+
+def test_snapshot_uses_exact_source_bytes_and_reopened_card(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    from pacbench.hermes_gateway import GatewayLifecycleError
+    from pacbench.providers.reme import PINS, shutdown_log
+    from pacbench.workflows.turn_evidence import COLLECTOR_PROTOCOL, verify_collector_snapshot
+
+    source, root, workspace, receipts, _, _ = fixture(tmp_path)
+    day = '2026-09-10'
+    raw = b"Pat\r\nPizza on Friday.\rSecond line.\n"
+    digest = hashlib.sha256(raw).hexdigest()
+    inputs = source / 'messages.txt'
+    inputs.write_bytes(raw)
+    manifest = json.loads((source / 'source.json').read_bytes())
+    (source / 'source.json').write_text(json.dumps({**manifest, 'document_sha256': digest}))
+    publish = reme_resource.publish_resource
+
+    def publish_and_finish(workspace, relative, text):
+        publish(workspace, relative, text)
+        complete(receipts, workspace, relative)
+
+    monkeypatch.setattr(reme_resource, 'publish_resource', publish_and_finish)
+    result = ingest(source, root, timeout=1)
+    assert result['ready']
+    receipt = root / 'ingestion.json'
+    receipt.write_text(json.dumps({'result': result}))
+    with subprocess.Popen([sys.executable, '-c', 'pass']) as child:
+        assert child.wait(timeout=5) == 0
+    log = root / 'service.log'
+    log.write_text(f'INFO:     Application shutdown complete.\nINFO:     Finished server process [{child.pid}]\n')
+    shutdown = {'pid': child.pid, 'forced_kill': False, 'returncode': 0, **shutdown_log(log, child.pid, 0)}
+    card = {'card_path': result['card_path'], 'source_resource': f"[[{result['resource_path']}]]",
+            'chunk_ids': ['native-chunk'], 'keyword_hit_ids': ['native-chunk']}
+    closure = {'protocol': COLLECTOR_PROTOCOL, 'provider': 'reme', 'checkpoint_sha256': 'checkpoint',
+               'ingested_batch_ids': [day], 'source_only': True, 'pending_work': [], 'pins': {'reme': PINS['reme'][1]},
+               'expected_cards': 1, 'native_ingest_worker_pids': [child.pid], 'latest_shutdown': shutdown,
+               'native_reopen': {'provider': 'reme', 'llm_inference_requested': False,
+                   'memory_mutation_requested': False, 'jobs_started': False, 'cards': [card]}}
+    evidence = root / 'reopened.json'
+    evidence.write_text(json.dumps(closure))
+    proof = {'input_documents': {day: {'path': str(inputs)}}, 'baseline': str(workspace),
+             'ingestion_receipts': {day: {'path': str(receipt)}}, 'native_closure': {'evidence': [{'path': str(evidence)}]}}
+    schedule = [{'id': day, 'document_sha256': digest, 'source_ids': manifest['source_ids']}]
+
+    def verify():
+        verify_collector_snapshot('reme', proof, schedule, [day], {'sha256': 'checkpoint'})
+
+    verify()
+    resource = workspace / result['resource_path']
+    resource.write_bytes(raw.replace(b'\r\n', b'\n'))
+    with pytest.raises(GatewayLifecycleError, match='persisted source/card bytes differ'):
+        verify()
+    resource.write_bytes(raw)
+    card['source_resource'] = '[[unrelated-resource]]'
+    evidence.write_text(json.dumps(closure))
+    with pytest.raises(GatewayLifecycleError, match='reopened card provenance differs'):
+        verify()

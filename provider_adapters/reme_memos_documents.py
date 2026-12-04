@@ -11,15 +11,11 @@ from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request
 
+from pacbench.gateway import open_without_redirect
 from pacbench.gateway_client import local_endpoint
 from .memos_semantic_ready import RAW, SEMANTIC, CONDITIONS
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def document(source: Path) -> tuple[str, dict, str]:
@@ -49,13 +45,14 @@ def payload(provider: str, source: Path) -> tuple[dict, dict]:
                               "content": text, "created_at": manifest["at"]}]}
         return body, {**evidence, "interface": "ReMe auto_memory", "ingestion_condition": "native-document-extraction-v1"}
     if provider == "memos":
+        timestamp_ms = int(datetime.fromisoformat(manifest["at"]).timestamp() * 1000)
         trace = {"id": identity, "sessionId": identity, "episodeId": identity,
-                 "ts": int(datetime.fromisoformat(manifest["at"]).timestamp() * 1000),
+                 "ts": timestamp_ms,
                  "userText": text, "agentText": "", "summary": text, "toolCalls": [],
                  # Same neutral import priorities used by MemOS's shipped
                  # raw OpenClaw importer, not benchmark fact/answer weighting.
                  "value": 0.5, "alpha": 0.5, "priority": 0.5,
-                 "turnId": int(datetime.fromisoformat(manifest["at"]).timestamp() * 1000)}
+                 "turnId": timestamp_ms}
         return {"version": 1, "traces": [trace]}, {
             **evidence, "interface": "MemOS /api/v1/import",
             "ingestion_condition": "native-raw-document-import-v1",
@@ -68,7 +65,7 @@ def request(endpoint: str, path: str, body: dict | None, timeout: float) -> dict
     data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = Request(base + path, data=data, headers={"Content-Type": "application/json", "Accept": "application/json"})
     # No automatic retries: an interrupted write may already have executed.
-    with build_opener(_NoRedirect()).open(req, timeout=timeout) as response:
+    with open_without_redirect(req, timeout=timeout) as response:
         result = json.load(response)
     if not isinstance(result, dict):
         raise ValueError("Native API returned a non-object result")

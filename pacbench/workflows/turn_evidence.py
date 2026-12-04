@@ -7,6 +7,7 @@ from pathlib import Path
 
 from pacbench import harness
 from pacbench.context_isolation import judge_question
+from pacbench.evidence_store import file_sha as checkpoint_file_sha
 from pacbench.gateway_reuse import tree_manifest
 from pacbench.hermes_gateway import GatewayLifecycleError, _live
 from pacbench.judging.grade import LEGACY_DIAGNOSTIC_VERSION
@@ -184,9 +185,6 @@ def captured_turn(surface, turn, prior, condition, expected_prefix):
             'wire_tool_trailing_newline_removed':sorted(wire_tool_newline_removed)}
 
 
-def checkpoint_file_sha(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
 def audit_transport(turn):
     """Re-read immutable native receipts, not a caller-supplied success flag."""
     g=turn.hermes_gateway or {}
@@ -347,9 +345,10 @@ def verify_collector_snapshot(provider,proof,schedule,ids,manifest):
         MEMCAL_OPERATIONS_REVISION,
         MEMCAL_REVISION,
     )
-    from pacbench.providers.reme import PINS, audit_reme_resource_receipt
+    from pacbench.providers.reme import PINS, audit_reme_resource_receipt, verified_shutdown_log
     by_id={b['id']:b for b in schedule}
     expected_rows=sum(len(by_id[i]['source_ids']) for i in ids)
+    reopened_cards = set()
     for binding in proof['native_closure']['evidence']:
         native=json.loads(Path(binding['path']).read_text());reopened=native.get('native_reopen',{})
         if (native.get('protocol')!=COLLECTOR_PROTOCOL or native.get('provider')!=provider or
@@ -382,16 +381,16 @@ def verify_collector_snapshot(provider,proof,schedule,ids,manifest):
                 any(not c.get('chunk_ids') or not c.get('keyword_hit_ids') or
                     not set(c['keyword_hit_ids']).issubset(c['chunk_ids']) for c in cards)):
                 raise GatewayLifecycleError('Native ReMe resource/index/quiescence coverage incomplete')
-            log=native['latest_shutdown']['log_slice']
-            with Path(log['path']).open('rb') as stream:
-                stream.seek(log['offset']);segment=stream.read(log['length'])
-            if hashlib.sha256(segment).hexdigest()!=log['sha256']:
+            if not verified_shutdown_log(native['latest_shutdown']):
                 raise GatewayLifecycleError('Native ReMe shutdown log evidence changed')
+            reopened_cards.update((c['card_path'], c['source_resource']) for c in cards)
         else:raise GatewayLifecycleError('Unqualified native collector provider')
     for identifier in ids:
         document=proof.get('input_documents',{}).get(identifier,{})
-        path=Path(document['path'])
-        if hashlib.sha256(path.read_bytes()).hexdigest()!=by_id[identifier]['document_sha256']:
+        path = Path(document['path'])
+        source = path.read_bytes() if provider == 'reme' else None
+        digest = hashlib.sha256(source).hexdigest() if source is not None else checkpoint_file_sha(path)
+        if digest!=by_id[identifier]['document_sha256']:
             raise GatewayLifecycleError('Native collector source document changed')
         result=json.loads(Path(proof['ingestion_receipts'][identifier]['path']).read_text())['result']
         if provider=='memcal':
@@ -399,14 +398,12 @@ def verify_collector_snapshot(provider,proof,schedule,ids,manifest):
                 result.get('processing',{}).get('errors') or result.get('collection',{}).get('error')):
                 raise GatewayLifecycleError('Native MemCal collection/Dream readiness unverified')
         else:
-            if audit_reme_resource_receipt(result,identifier,path.read_text(),by_id[identifier]['source_ids']):
+            if audit_reme_resource_receipt(result,identifier,source.decode('utf-8'),by_id[identifier]['source_ids']):
                 raise GatewayLifecycleError('Native ReMe resource/card/index binding invalid')
             resource=Path(proof['baseline'])/result['resource_path'];card=Path(proof['baseline'])/result['card_path']
-            if resource.read_bytes()!=path.read_bytes() or hashlib.sha256(card.read_bytes()).hexdigest()!=result['card_sha256']:
+            if resource.read_bytes()!=source or checkpoint_file_sha(card)!=result['card_sha256']:
                 raise GatewayLifecycleError('Native ReMe persisted source/card bytes differ')
-            if not any(c['card_path']==result['card_path'] and c['source_resource']=='[['+result['resource_path']+']]'
-                for binding in proof['native_closure']['evidence']
-                for c in json.loads(Path(binding['path']).read_text())['native_reopen']['cards']):
+            if (result['card_path'], '[['+result['resource_path']+']]') not in reopened_cards:
                 raise GatewayLifecycleError('Native ReMe reopened card provenance differs')
 
 

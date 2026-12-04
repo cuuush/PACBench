@@ -405,7 +405,7 @@ def test_rejected_draft_gets_one_revision_before_one_agent_followup(tmp_path):
     assert len(rejected['drafts'])==1
 
 
-def test_recovery_uses_actual_answer_and_reuses_matching_missing_fact_sets(tmp_path):
+def test_recovery_uses_actual_answer_and_reuses_matching_missing_fact_sets(tmp_path,monkeypatch):
     c=contract();p=freeze_policy(c,tmp_path/'policy.json');prompts=[]
     def model(prompt):
         prompts.append(prompt)
@@ -415,6 +415,7 @@ def test_recovery_uses_actual_answer_and_reuses_matching_missing_fact_sets(tmp_p
     directory=tmp_path/'questions'
     first=combined_plan(c,p,[c.claims[1]],model,directory,known_context=['Friday pizza with Maya.'])
     assert all('Actual answer: ["Friday pizza with Maya."]' in s for s in prompts)
+    monkeypatch.setattr('fcntl.flock', lambda *_: pytest.fail('a published question needs no authoring lock'))
     combined_plan(c,p,[c.claims[1]],model,directory,known_context=['Friday pizza with Maya.'])
     assert len(prompts)==2
     second=combined_plan(c,p,[c.claims[1]],model,directory,known_context=['You have pizza with Maya on Friday.'])

@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import atexit
-import hashlib
-import json
 import os
 from pathlib import Path
 import signal
@@ -11,9 +9,10 @@ import socket
 import subprocess
 import time
 
-from pacbench.evidence_store import save
+from pacbench.evidence_store import file_sha, save
 from pacbench.gateway_client import validate_route
-from pacbench.providers.reme import PINS
+from pacbench.process_cleanup import wait_child
+from pacbench.providers.reme import PINS, shutdown_log
 from provider_adapters.reme_memos_documents import request
 
 REPO = Path(__file__).resolve().parents[1]
@@ -49,7 +48,8 @@ def start(root, env, model, base, key):
     endpoint = f"http://127.0.0.1:{port}"
     workspace = root / "reme-workspace"
     receipts = root / "reme-native-resource-results"
-    child = {**os.environ, **env, **plan_config(root, model, base, key)}
+    model_env = plan_config(root, model, base, key)
+    child = {**os.environ, **env, **model_env}
     child["PYTHONPATH"] = str(REPO) + os.pathsep + child.get("PYTHONPATH", "")
     for name in ("DASHSCOPE_API_KEY", "ANTHROPIC_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_API_KEY"):
         child.pop(name, None)
@@ -67,22 +67,23 @@ def start(root, env, model, base, key):
         if shutdown is not None:
             return dict(shutdown)
         began = time.monotonic()
+        offset = log_path.stat().st_size
         if process.poll() is None:
             process.terminate()
             try:
-                process.wait(timeout=30)
+                wait_child(process, 30)
             except subprocess.TimeoutExpired:
                 process.kill()
-                process.wait(timeout=5)
-        with log_path.open('rb') as log:
-            log.seek(log_offset)
-            segment = log.read()
+                wait_child(process, 5)
+        else:
+            offset = log_offset
+        evidence = shutdown_log(log_path, process.pid, offset)
+        if not evidence['native_shutdown_complete'] and offset != log_offset and process.returncode in (0, -signal.SIGTERM):
+            # The service can start its own graceful exit before we send the signal.
+            evidence = shutdown_log(log_path, process.pid, log_offset)
         observed = {'pid': process.pid, 'returncode': process.returncode,
                     'forced_kill': process.returncode == -signal.SIGKILL, 'wall_s': time.monotonic() - began,
-                    'native_shutdown_complete': (b'Application shutdown complete.' in segment and
-                        f'Finished server process [{process.pid}]'.encode() in segment),
-                    'log_slice': {'path': str(log_path), 'offset': log_offset, 'length': len(segment),
-                                  'sha256': hashlib.sha256(segment).hexdigest()}}
+                    **evidence}
         save(root / 'native-service-stop.json', observed)
         shutdown = observed
         atexit.unregister(stop)
@@ -111,8 +112,8 @@ def start(root, env, model, base, key):
         "native_resource_watcher": True, "native_defaults": True,
         "resource_observer": "reme-native-resource-observer-v1; read-only observation after native auto_resource; no manual job invocation",
         "provider_clock": "real wall clock; historical raw documents retain scenario dates in resource paths and source text",
-        "plugin_source_sha256": hashlib.sha256((plugin / "__init__.py").read_bytes()).hexdigest()})
+        "plugin_source_sha256": file_sha(plugin / "__init__.py")})
     save(root / "reme-resource-config.json", {"workspace": str(workspace), "receipts": str(receipts),
                                               "receipt_notification": "fifo-v1"})
-    env.update(plan_config(root, model, base, key))
+    env.update(model_env)
     return stop

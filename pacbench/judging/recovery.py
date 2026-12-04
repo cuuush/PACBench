@@ -314,21 +314,26 @@ def combined_binding(contract, component_plan, selected):
 def combined_plan(contract, component_plan: dict, selected: list, model, directory: Path, *, known_context=(), cache_state=None) -> dict:
     """Share one reviewed wording across concurrent arms without duplicate calls."""
     import fcntl
-    binding=combined_binding(contract,component_plan,selected)
-    directory.mkdir(parents=True,exist_ok=True)
-    with (directory/(digest(binding)+'.lock')).open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
-        if cache_state is not None:cache_state['reused']=(directory/(digest(binding)+'.json')).exists()
-        return _combined_plan(contract,component_plan,selected,model,directory,known_context=known_context)
+    from contextlib import ExitStack
 
-
-def _combined_plan(contract, component_plan: dict, selected: list, model, directory: Path, *, known_context=()) -> dict:
-    """Spark authors one message for an observed missing-fact set; reuse it across arms."""
-    claim_ids = [c.id for c in selected]
     binding = combined_binding(contract, component_plan, selected)
     path = directory / (digest(binding) + '.json')
-    if path.exists():
-        return load_combined_plan(path, binding)
+    with ExitStack() as files:
+        reused = path.exists()
+        if not reused:
+            directory.mkdir(parents=True, exist_ok=True)
+            lock = files.enter_context(path.with_suffix('.lock').open('a'))
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            reused = path.exists()
+        if cache_state is not None:
+            cache_state['reused'] = reused
+        if reused:
+            return load_combined_plan(path, binding)
+        return _author_combined_plan(contract, selected, model, path, binding, known_context)
+
+
+def _author_combined_plan(contract, selected, model, path, binding, known_context):
+    claim_ids = binding['claim_ids']
     authoring_calls = []
     hidden = [{'claim_id': c.id, 'claim': c.statement} for c in selected]
     write_prompt = (

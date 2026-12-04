@@ -21,10 +21,12 @@ def test_normal_cli_output_unchanged_with_stop_monitor(tmp_path):
     assert out=='complete\n' and err=='' and proc.returncode==0
 
 
-def test_deadline_reaps_child_and_preserves_partial_output(tmp_path):
+@pytest.mark.parametrize('monitor', [True, False])
+def test_deadline_reaps_child_and_preserves_partial_output(tmp_path, monitor):
     proc=subprocess.Popen([sys.executable,'-c','import time;print("partial",flush=True);time.sleep(60)'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     with pytest.raises(subprocess.TimeoutExpired) as caught:
-        communicate_until_stop(proc,timeout=.2,env={'PACBENCH_STOP_FILE':str(tmp_path/'STOP')})
+        env = {'PACBENCH_STOP_FILE': str(tmp_path/'STOP')} if monitor else {}
+        communicate_until_stop(proc,timeout=.2,env=env)
     assert proc.poll() is not None and 'partial' in caught.value.stdout
 
 

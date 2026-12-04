@@ -184,6 +184,8 @@ def _gateway_marker_time(home: Path, python: Path, env: dict) -> datetime:
 
 
 def _stop(home: Path, proc: subprocess.Popen, *, python: Path, env: dict, timeout: float):
+    from pacbench.process_cleanup import wait_child
+
     if proc.poll() is not None:
         raise GatewayLifecycleError('Run-owned gateway exited unexpectedly')
     record = _identity(home, proc.pid)
@@ -196,7 +198,7 @@ def _stop(home: Path, proc: subprocess.Popen, *, python: Path, env: dict, timeou
             json.dump(data, out)
         # Only this directly spawned, identity-checked process is signalled.
         proc.terminate()
-        proc.wait(timeout=timeout)
+        wait_child(proc, timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GatewayLifecycleError('Run-owned gateway did not stop cleanly; do not start another turn') from exc
     if proc.returncode != 0:

@@ -3,10 +3,55 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 
+from pacbench.evidence_store import binding_digest
 from pacbench.gateway_client import local_endpoint as local_endpoint
+
+
+def shutdown_log(path, pid, offset, length=None):
+    """Bind the native shutdown and process-exit messages to the same byte range."""
+    digest = hashlib.sha256()
+    closed = finished = False
+    exit_message = f'Finished server process [{pid}]'.encode()
+    with path.open('rb') as stream:
+        size = os.fstat(stream.fileno()).st_size
+        if type(offset) is not int or not 0 <= offset <= size:
+            raise ValueError('Invalid ReMe shutdown log offset')
+        length = size - offset if length is None else length
+        if type(length) is not int or not 0 <= length <= size - offset:
+            raise ValueError('Invalid ReMe shutdown log length')
+        stream.seek(max(0, offset - 1))
+        starts_line = offset == 0 or stream.read(1) == b'\n'
+        remaining = length
+        while remaining:
+            line = stream.readline(remaining)
+            if not line:
+                raise ValueError('Truncated ReMe shutdown log')
+            remaining -= len(line)
+            digest.update(line)
+            if starts_line and line.startswith(b'INFO:') and line.endswith(b'\n'):
+                message = line[5:].strip()
+                if message == b'Application shutdown complete.':
+                    closed = True
+                elif closed and message == exit_message:
+                    finished = True
+            starts_line = True
+    return {'native_shutdown_complete': finished,
+            'log_slice': {'path': str(path), 'offset': offset, 'length': length, 'sha256': digest.hexdigest()}}
+
+
+def verified_shutdown_log(record):
+    proof = record.get('log_slice')
+    if not isinstance(proof, dict) or type(proof.get('length')) is not int:
+        return False
+    try:
+        observed = shutdown_log(Path(proof['path']), record['pid'], proof['offset'], proof['length'])
+    except (KeyError, OSError, TypeError, ValueError):
+        return False
+    return observed['native_shutdown_complete'] and observed['log_slice'] == proof
 
 
 def check_canary(root):
@@ -28,8 +73,7 @@ def check_canary(root):
             or setup['pid'] != audit.deployment['native_processes']['memory']['pid']
             or setup['pid'] != shutdown['pid'] or shutdown['forced_kill'] or not shutdown['native_shutdown_complete']
             or shutdown['returncode'] not in (0, -15) or log != root/'reme-native-service.private.log'
-            or hashlib.sha256(log.read_bytes()[proof['offset']:proof['offset']+proof['length']]).hexdigest()
-                != proof['sha256']):
+            or not verified_shutdown_log(shutdown)):
         raise ValueError('ReMe canary lacks its native shutdown proof')
     verify_listener_stopped(setup['endpoint'], 'ReMe')
     return audit.bindings
@@ -147,7 +191,7 @@ def audit_reme_resource_receipt(result, day, text, source_ids):
         errors.append('ReMe native document delivery/source binding is unproven')
     if (receipt.get('protocol')!='reme-native-resource-observer-v1' or
             receipt.get('processing_forced') is not False or response.get('success') is not True or
-            receipt.get('response_sha256')!=hashlib.sha256(json.dumps(response,sort_keys=True,ensure_ascii=False).encode()).hexdigest() or
+            receipt.get('response_sha256')!=binding_digest(response) or
             len(matches)!=1 or matches[0].get('success') is not True or
             metadata.get('action')!='added' or metadata.get('source_resource')!=f'[[{relative}]]' or
             'error' in (metadata.get('index') or {})):

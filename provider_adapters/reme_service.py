@@ -7,11 +7,10 @@ import os
 import stat
 import asyncio
 from datetime import datetime, timezone
-import hashlib
-import json
 from pathlib import Path
 import uuid
 
+from pacbench.evidence_store import binding_digest, save
 from .reme_resource import receipt_pipe
 
 
@@ -24,15 +23,10 @@ def record_resource_result(directory, *, job_name, response, kwargs, metadata):
     value = {"protocol": "reme-native-resource-observer-v1",
              "observed_at": datetime.now(timezone.utc).isoformat(),
              "job_name": job_name, "changes": kwargs.get("changes", []),
-             "response": result, "hook_metadata": metadata,
+             "response": result, "response_sha256": binding_digest(result), "hook_metadata": metadata,
              "processing_forced": False}
-    value["response_sha256"] = hashlib.sha256(json.dumps(result, sort_keys=True,
-        ensure_ascii=False).encode()).hexdigest()
     identity = uuid.uuid4()
-    temporary = directory / (identity.hex + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
-    temporary.chmod(0o600)
-    temporary.rename(directory / (identity.hex + ".json"))
+    save(directory / (identity.hex + ".json"), value)
     items = (result.get('metadata') or {}).get('results') or []
     # A terminal native failure can report the changed file without a per-item result.
     paths = {r.get('path') or r.get('file_path') for r in [*items, *(value['changes'] or [])] if isinstance(r, dict)}

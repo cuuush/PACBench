@@ -41,22 +41,24 @@ REVIEWED_READER_PAIRS = (
 # The split reader reproduces the original sealed Week export byte for byte.
 # Keep its dependencies pinned independently of the historical two-file readers.
 REFACTORED_READER = {
-    'pacbench.judging.overlays': '314b8f5709524ca366b58c13f83b2135158cc8ccf0754b051b92161139f73fbf',
-    'pacbench.judging.retained_week': '7c1818ccd5b36b314ccdd4918267c19591c57d7acbfd3483e1e9b516bbb0a237',
-    'pacbench.judging.retained_scope': '22185f8e846a6f6920c4d84b34cc00b56321f570990a7d2b7f108a88d1ae3dd0',
-    'pacbench.workflows.turn_evidence': '7bc1dd77e4042026d5f5eb4e8f9aea5d8004444b5c6ac229406b5f68c189eeed',
-    'pacbench.workflows.runner': 'e55f165b2ddfb0afa550c271e943eba522098cecd66bf391d331b1e8d16faa79',
-    'pacbench.workflows.progress': 'd8485d3cd2f089b9d6332c82d6b19fea32694b5e35d81966ef2383cf078cde96',
-    'pacbench.workflows.source_plan': '6d57f056819f56b04e65ca393250bef1dd71b1c9e77bf97db9b5b288485fdcd9',
-    'pacbench.providers.honcho_evidence': '2deb5dfba7a161c5846936bf05a78f5cee17ba8112ca8741ba9c36ebfbaf5f00',
-    'pacbench.corpus.r2': '549c23b3bb37948bb0759d7d105863d1d8bdfeb6a50c03ccb9c4be40996a8a2c',
-    'pacbench.evidence_store': 'e55ad42bf7dcdc6b73a81088fe759886b87288c75563d7411904bcaff3ae379b',
-}
-# The retained export is identical across these versions of the native mailbox audit.
-MEMCAL_READER_HASHES = {
-    '8e3d81ca7764976a5858862c0901673f26e8ec532702e02d82361be12e7f0751',
-    '8bd25f58e7b23773b3edbc7c98784bb5aaed55c70edd0344a612571fa4a3f365',
-    'dc179e8e90f8228352ea976ec229ef2c66428a2e11ace368afa037a93c3a42cd',
+    'pacbench.judging.overlays': ('314b8f5709524ca366b58c13f83b2135158cc8ccf0754b051b92161139f73fbf',),
+    'pacbench.judging.retained_week': ('7c1818ccd5b36b314ccdd4918267c19591c57d7acbfd3483e1e9b516bbb0a237',),
+    'pacbench.judging.retained_scope': ('22185f8e846a6f6920c4d84b34cc00b56321f570990a7d2b7f108a88d1ae3dd0',),
+    'pacbench.workflows.turn_evidence': (
+        '7bc1dd77e4042026d5f5eb4e8f9aea5d8004444b5c6ac229406b5f68c189eeed',
+        '0d6efb8533ecabf55ac9630a8cbded2fdc625774a24f8f345b6233efe08a8385',
+    ),
+    'pacbench.workflows.runner': ('e55f165b2ddfb0afa550c271e943eba522098cecd66bf391d331b1e8d16faa79',),
+    'pacbench.workflows.progress': ('d8485d3cd2f089b9d6332c82d6b19fea32694b5e35d81966ef2383cf078cde96',),
+    'pacbench.workflows.source_plan': ('6d57f056819f56b04e65ca393250bef1dd71b1c9e77bf97db9b5b288485fdcd9',),
+    'pacbench.providers.honcho_evidence': ('2deb5dfba7a161c5846936bf05a78f5cee17ba8112ca8741ba9c36ebfbaf5f00',),
+    'pacbench.corpus.r2': ('549c23b3bb37948bb0759d7d105863d1d8bdfeb6a50c03ccb9c4be40996a8a2c',),
+    'pacbench.evidence_store': ('e55ad42bf7dcdc6b73a81088fe759886b87288c75563d7411904bcaff3ae379b',),
+    'pacbench.providers.memcal.source': (
+        '8bd25f58e7b23773b3edbc7c98784bb5aaed55c70edd0344a612571fa4a3f365',
+        '8e3d81ca7764976a5858862c0901673f26e8ec532702e02d82361be12e7f0751',
+        'dc179e8e90f8228352ea976ec229ef2c66428a2e11ace368afa037a93c3a42cd',
+    ),
 }
 
 
@@ -67,9 +69,8 @@ def reviewed_reader():
         reviewed = hashes in REVIEWED_READER_PAIRS
     else:
         from pacbench.judging import overlays as reader
-        source = Path(import_module('pacbench.providers.memcal.source').__file__)
-        reviewed = file_sha(source) in MEMCAL_READER_HASHES and all(
-            file_sha(Path(import_module(name).__file__)) == digest for name, digest in REFACTORED_READER.items())
+        reviewed = all(file_sha(Path(import_module(name).__file__)) in digests
+                       for name, digests in REFACTORED_READER.items())
     if not reviewed:
         raise ValueError('retained reader differs from reviewed implementation')
     return reader

@@ -13,6 +13,30 @@ from pacbench.provider_clock import CheckpointClock
 from pacbench.hermes_gateway import GatewayLifecycleError,_live
 
 
+def test_shutdown_evidence_matches_only_the_owned_process_and_recorded_log_range(tmp_path):
+    from pacbench.providers.reme import shutdown_log, verified_shutdown_log
+
+    path = tmp_path / 'service.log'
+    close = b'INFO:     Application shutdown complete.\n'
+    exit_line = b'INFO:     Finished server process [42]\n'
+    old = close + exit_line
+    new = b'Native index saved\n' + close + exit_line
+    path.write_bytes(old + new + b'later service\n')
+    receipt = shutdown_log(path, 42, len(old), len(new))
+    assert verified_shutdown_log({'pid': 42, **receipt})
+    assert not verified_shutdown_log({'pid': 7, **receipt})
+    assert not verified_shutdown_log({'pid': 42, 'log_slice': None})
+    assert not verified_shutdown_log({'pid': 42, 'log_slice': {'offset': 0}})
+    assert not shutdown_log(path, 42, len(old) + len(new))['native_shutdown_complete']
+    for changed in (exit_line + close, b'echo ' + close + exit_line):
+        path.write_bytes(changed)
+        assert not shutdown_log(path, 42, 0)['native_shutdown_complete']
+    with pytest.raises(ValueError, match='length'):
+        shutdown_log(path, 42, 0, path.stat().st_size + 1)
+    path.write_bytes(b'debug ' + old)
+    assert not shutdown_log(path, 42, len(b'debug '))['native_shutdown_complete']
+
+
 @pytest.mark.skipif(not PYTHON.exists() or not (ROOT/'vendor/reme').exists(), reason='requires provisioned Hermes and stock ReMe checkouts')
 def test_stock_native_delayed_write_poisoned_owner_requires_closed_checkpoint_handoff(tmp_path):
  baseline=tmp_path/'baseline';baseline.mkdir();(baseline/'source.txt').write_text('Synthetic retained source.')

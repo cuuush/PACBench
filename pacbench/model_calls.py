@@ -81,6 +81,12 @@ def _read_record(path: Path) -> dict:
     return read_json(private if private.exists() else path)
 
 
+def _previous_attempts(base: Path):
+    if base.exists():
+        yield base
+        yield from sorted(base.parent.glob(f"{base.stem}-*.json"))
+
+
 @dataclass(frozen=True)
 class ModelOutput:
     text: str
@@ -142,8 +148,7 @@ class ModelClient:
     def _complete_once(self, key, canonical, request_body, protocol):
         self.record_dir.mkdir(parents=True, exist_ok=True)
         base = self.record_dir / f"{key}.json"
-        prior = [base, *sorted(self.record_dir.glob(f"{key}-*.json"))] if base.exists() else []
-        for path in prior:
+        for path in _previous_attempts(base):
             if not path.exists():
                 continue
             saved = _read_record(path)

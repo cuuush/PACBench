@@ -195,6 +195,41 @@ def test_clocked_dependency_uses_guarded_judge_before_dispatch(tmp_path):
     assert events == ['answer', 'guarded grade', 'answer', 'independent grade']
 
 
+@pytest.mark.parametrize('usable_grade', [True, False])
+def test_only_dependent_questions_wait_for_a_prerequisite_grade(tmp_path, usable_grade):
+    from pacbench.workflows.native_run import run_checks
+    from tests.test_evaluation import checkpoints, correct_judge
+    from tests.test_week import runner_result
+
+    first, middle = checkpoints(tmp_path)
+    last = ({**middle[0], 'id':'last', 'at':'2026-09-11T09:03:00-04:00', 'requires':[first[0]['id']]},
+            middle[1], middle[2])
+    middle_answered, grade_returned = threading.Event(), threading.Event()
+    admissions = []
+    def answer(prompt, **kwargs):
+        admissions.append(kwargs['at'])
+        if kwargs['at'] == middle[0]['at']:
+            middle_answered.set()
+        if kwargs['at'] == last[0]['at']:
+            assert grade_returned.is_set()
+        return runner_result(prompt, kwargs)
+    def judge(prompt):
+        if first[1].question in prompt:
+            assert middle_answered.wait(2), 'An unrelated question was blocked by a later dependency'
+            grade_returned.set()
+            if not usable_grade:
+                raise ValueError('Unusable judgment')
+        return correct_judge(prompt)
+
+    with ThreadPoolExecutor(3) as pool:
+        report = run_checks([first, middle, last], 'isolated', tmp_path/'arm', judge, '', {},
+                            question_dir=tmp_path/'q', run_turn=answer, judge_pool=pool, concurrent_judge=judge)
+    assert grade_returned.is_set()
+    assert admissions == [first[0]['at'], middle[0]['at']] + ([last[0]['at']] if usable_grade else [])
+    assert [c['state'] for c in report['checks']] == (
+        ['diagnostic'] * 3 if usable_grade else ['ungraded', 'diagnostic', 'skipped'])
+
+
 def test_completed_later_grade_frees_its_slot_while_first_is_still_running(tmp_path):
     from pacbench.workflows.native_run import run_checks
     from tests.test_evaluation import checkpoints, correct_judge

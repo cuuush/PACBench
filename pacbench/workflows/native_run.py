@@ -653,8 +653,10 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
     root.mkdir(parents=True, exist_ok=True)
     grading_jobs = {}
     # A clocked gateway owns simulated time until its native turn closes.
-    preview_grades = judge_pool and not report.get('strict_memory_protocol') and not (root / 'provider-clock.json').exists()
-    required_later = {key for row, _, _ in checks for key in [row.get('depends_on'), *row.get('requires', [])] if key}
+    clocked = (root / 'provider-clock.json').exists()
+    preview_grades = judge_pool and not report.get('strict_memory_protocol') and not clocked
+    guarded_prerequisites = ({key for row, _, _ in checks for key in (row.get('depends_on'), *row.get('requires', ())) if key}
+                             if clocked else set())
 
     def finish_grade(row, contract, policy, turn, claims, options, state, generate, evidence):
         directory = root / 'turns' / row['id']
@@ -727,8 +729,9 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
         with (root / 'evaluation.json').open('x') as record:
             json.dump(live_report, record)
     for row, contract, policy in checks[resume_prefix:]:
-        for future in tuple(grading_jobs):
-            if future.done():
+        prerequisites = (row.get('depends_on'), *row.get('requires', ()))
+        for future, (earlier, _) in tuple(grading_jobs.items()):
+            if future.done() or earlier['id'] in prerequisites:
                 collect_grade(future)
         if report['state'] in ('access_blocked', 'budget_blocked', 'interrupted'):
             break
@@ -761,7 +764,7 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                                 assess_interaction='session' in row or behavior, diagnostic_inputs=inputs,
                                 diagnostic_version=diagnostic_version, judge_protocol=judge_protocol)
 
-                independent = (judge_pool is not None and row['id'] not in required_later and
+                independent = (judge_pool is not None and row['id'] not in guarded_prerequisites and
                                (behavior or len(claims) == 1))
                 pending = {}
                 def on_answer_ready(answer):

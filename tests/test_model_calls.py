@@ -49,6 +49,22 @@ def test_same_request_retry_preserves_each_failed_call(tmp_path):
                for path in records)
 
 
+def test_primary_receipt_replay_skips_directory_scan_and_finds_archived_retry(tmp_path):
+    client = ModelClient(key="test", model="model", record_dir=tmp_path)
+    payload = {"choices": [{"message": {"content": "supported"}}]}
+    with mock.patch("pacbench.model_calls.urllib.request.urlopen",
+                    return_value=io.BytesIO(json.dumps(payload).encode())) as request:
+        original = client("Check pizza")
+        path = Path(original.record_path)
+        with mock.patch.object(Path, "glob", side_effect=AssertionError("scanned on a primary hit")):
+            assert client("Check pizza") == original
+        retry = path.with_name(f"{path.stem}-8.json")
+        path.rename(retry)
+        path.write_text('{"status":"failed"}')
+        assert client("Check pizza").record_path == str(retry)
+        assert request.call_count == 1
+
+
 def test_transient_disconnect_retries_same_request_and_keeps_both_attempts(tmp_path):
     stream = mock.MagicMock()
     stream.read.return_value = json.dumps({

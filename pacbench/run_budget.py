@@ -81,7 +81,7 @@ def _price_float(value):
 class Budget:
     """Reserve before dispatch and settle independently in durable transactions."""
     def __init__(self, path, *, cap, context_tokens, prompt_per_million,
-                 completion_per_million, max_completion_tokens, new_run=False):
+                 completion_per_million, max_completion_tokens, new_run=False, shared_context=False):
         self.path = Path(path)
         if not isinstance(context_tokens, int) or isinstance(context_tokens, bool) or context_tokens <= 0:
             raise ValueError('invalid context length')
@@ -92,6 +92,8 @@ class Budget:
                        'completion_per_million': str(_money(completion_per_million)),
                        'max_completion_tokens': max_completion_tokens,
                        'model': MODEL, 'endpoint': ENDPOINT}
+        if shared_context:
+            self.config['shared_context'] = True
         if _money(cap) <= 0:
             raise ValueError('positive explicit spending cap required')
         if _money(prompt_per_million) <= 0 or _money(completion_per_million) <= 0:
@@ -148,8 +150,15 @@ class Budget:
                 not isinstance(maximum, int) or isinstance(maximum, bool) or
                 not 0 < maximum <= self.config['max_completion_tokens']):
             raise ValueError('explicit bounded completion limit required')
-        bound = (Decimal(self.config['context_tokens']) * _money(self.config['prompt_per_million']) +
-                 Decimal(maximum) * _money(self.config['completion_per_million'])) / Decimal(1000000)
+        context = self.config['context_tokens']
+        prompt_price = _money(self.config['prompt_per_million'])
+        completion_price = _money(self.config['completion_per_million'])
+        if self.config.get('shared_context'):
+            # Each generated token uses one slot that could otherwise hold a prompt token.
+            cost = context * prompt_price + min(context, maximum) * max(completion_price - prompt_price, 0)
+        else:
+            cost = context * prompt_price + maximum * completion_price
+        bound = cost / 1_000_000
         request = dict(body)
         supplied = request.get('provider')
         if supplied is not None:
@@ -189,7 +198,10 @@ class Budget:
                 row['error_label'] = 'upstream_payment_required'
                 stop = {'reason': row['error_label'], 'project': project, 'request_id': row['id']}
                 raise BudgetRefused(row['error_label'])
-            return self._response(row, request, maximum, bound, status, data)
+            result = self._response(row, request, maximum, bound, status, data)
+            if self._run_owned and row['error_label'] in ('cost_exceeds_reservation', 'context_window_exceeded'):
+                stop = {'reason': row['error_label'], 'project': project, 'request_id': row['id']}
+            return result
         except BaseException:
             if row['http_status'] is None:
                 row['error_label'] = 'upstream_unavailable'
@@ -260,23 +272,30 @@ class Budget:
             reasons = row['response_validation']['finish_reasons']
             if reasons:
                 row['finish_reason'] = reasons[-1]
-            # Financial evidence is independent of answer usability. An incomplete
-            # response retains the full reservation even if a partial usage frame arrived.
+            # An incomplete response can reveal additional exposure, never release a hold.
             usage = next((e['usage'] for e in reversed(events) if isinstance(e.get('usage'), dict)), {})
             if usage:
                 from .usage import token_details
                 row['usage_detail'] = token_details(usage)
-            if complete:
-                try:
-                    cost = _money(usage['cost'])
-                    inp, out = usage['prompt_tokens'], usage['completion_tokens']
-                except (KeyError, ValueError):
-                    pass
-                else:
-                    if (type(inp) is int and 0 <= inp <= self.config['context_tokens']
-                            and type(out) is int and 0 <= out <= maximum and cost <= bound):
-                        row.update(accounted=str(cost), state='settled', input_tokens=inp, output_tokens=out)
+            self._account_usage(row, usage, maximum, bound, complete)
         return status, data
+
+    def _account_usage(self, row, usage, maximum, bound, complete):
+        try:
+            cost = _money(usage['cost'])
+        except (KeyError, ValueError):
+            return
+        if cost > bound:
+            row.update(accounted=str(cost), error_label='cost_exceeds_reservation')
+        inp, out = usage.get('prompt_tokens'), usage.get('completion_tokens')
+        if type(inp) is not int or inp < 0 or type(out) is not int or out < 0:
+            return
+        context = self.config['context_tokens']
+        if self.config.get('shared_context') and inp + out > context:
+            row['error_label'] = row['error_label'] or 'context_window_exceeded'
+            return
+        if complete and inp <= context and out <= maximum:
+            row.update(accounted=str(cost), state='settled', input_tokens=inp, output_tokens=out)
 
     def health(self):
         with closing(self.ledger.connect()) as db:

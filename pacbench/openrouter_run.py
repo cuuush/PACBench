@@ -94,8 +94,11 @@ def catalog_parameters(data, *, profile=None):
     for key in ('context_length', 'max_completion_tokens'):
         if type(row.get(key)) is not int or row[key] <= 0:
             raise CatalogError('missing endpoint token bounds')
-    return dict(context_tokens=row['context_length'], max_completion_tokens=row['max_completion_tokens'],
-                prompt_per_million=str(prompt), completion_per_million=str(completion))
+    params = dict(context_tokens=row['context_length'], max_completion_tokens=row['max_completion_tokens'],
+                  prompt_per_million=str(prompt), completion_per_million=str(completion))
+    if (profile or PROFILE_NAME) == 'deepseek-flex':
+        params['shared_context'] = True
+    return params
 
 
 def fetch_catalog(*, profile=None):

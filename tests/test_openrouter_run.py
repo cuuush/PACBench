@@ -30,6 +30,7 @@ def catalog():
 
 def test_catalog_binds_full_endpoint_bounds():
     params = r.catalog_parameters(catalog())
+    assert params['shared_context'] is True
     assert params['max_completion_tokens'] == 393216
     assert params['context_tokens'] == 1048576
     assert params['prompt_per_million'] == '0.0784000000'

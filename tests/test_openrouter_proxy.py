@@ -299,6 +299,51 @@ def test_missing_completion_limit_reserves_endpoint_max_without_override(tmp_pat
     assert Decimal(b.snapshot()[0]['reserved']) == Decimal('0.0002')
 
 
+@pytest.mark.parametrize(('prompt_price', 'output_price', 'output_limit'), [(1, 2, 3), (3, 1, 9), (2, 2, 12)])
+def test_shared_window_reserves_worst_possible_mix_without_changing_request(tmp_path, prompt_price, output_price, output_limit):
+    context = 8
+    run = Budget(tmp_path / 'ledger.sqlite3', cap='1', context_tokens=context,
+                 prompt_per_million=prompt_price, completion_per_million=output_price,
+                 max_completion_tokens=output_limit, shared_context=True, new_run=True)
+    sent = []
+    run.request('memory', {'model': MODEL}, lambda body: (sent.append(body) or 200, b'{}'))
+    worst = max(inp * prompt_price + out * output_price for inp in range(context + 1)
+                for out in range(min(context - inp, output_limit) + 1))
+    row, = run.snapshot()
+    assert Decimal(row['reserved']) == Decimal(worst) / 1_000_000
+    assert row['accounted'] == row['reserved'] and row['state'] == 'uncertain'
+    assert 'max_tokens' not in sent[0] and 'max_completion_tokens' not in sent[0]
+
+
+@pytest.mark.parametrize(('usage', 'reason', 'accounted', 'state'), [
+    ({'prompt_tokens': 70, 'completion_tokens': 40, 'cost': '0.0001'}, 'context_window_exceeded', '0.00015', 'uncertain'),
+    ({'prompt_tokens': 60, 'completion_tokens': 40, 'cost': '0.0002'}, 'cost_exceeds_reservation', '0.0002', 'settled'),
+])
+def test_shared_window_contradiction_persists_exposure_and_stops_dispatch(tmp_path, usage, reason, accounted, state):
+    from pacbench.run_budget import BudgetRefused
+    path = tmp_path / 'ledger.sqlite3'
+    params = dict(cap='1', context_tokens=100, prompt_per_million='1', completion_per_million='2',
+                  max_completion_tokens=50, shared_context=True)
+    run = Budget(path, new_run=True, **params)
+    run.request('driver', {'model': MODEL}, lambda body: (200, json.dumps({'usage': usage}).encode()))
+    reopened = Budget(path, **params)
+    assert reopened.health()['spending_stop_reason'] == reason
+    row, = reopened.snapshot()
+    assert (row['accounted'], row['state'], row['error_label']) == (accounted, state, reason)
+    with pytest.raises(BudgetRefused, match=reason):
+        reopened.request('memory', {'model': MODEL}, lambda _: pytest.fail('dispatched after a pricing or context contradiction'))
+
+
+def test_incomplete_stream_keeps_a_reported_charge_above_the_hold(tmp_path):
+    run = Budget(tmp_path / 'ledger.sqlite3', cap='1', context_tokens=100, prompt_per_million=1,
+                 completion_per_million=2, max_completion_tokens=50, shared_context=True, new_run=True)
+    frame = b'data: {"usage":{"cost":"0.0003","prompt_tokens":1,"completion_tokens":1}}\n\n'
+    run.request('memory', {'model': MODEL, 'stream': True}, lambda _: (200, frame))
+    row, = run.snapshot()
+    assert row['state'] == 'uncertain' and row['accounted'] == '0.0003'
+    assert run.health()['spending_stop_reason'] == 'cost_exceeds_reservation'
+
+
 def test_real_transport_requires_durable_task_reservation(monkeypatch):
     from pacbench import openrouter_proxy
     monkeypatch.setattr(openrouter_proxy.urllib.request, 'build_opener',

@@ -42,19 +42,10 @@ def submit_document(provider, client, account_scope, document):
         return client.add(account_scope, content=document.text, id=document.filename,
                           date=document.cutoff)
     if method == 'auto_resource':
+        from provider_adapters.reme_resource import publish_resource
         workspace = Path(account_scope)
-        directory = workspace / 'resource' / datetime.fromisoformat(document.cutoff).date().isoformat()
-        directory.mkdir(parents=True, exist_ok=True)
-        destination = directory / document.filename
-        # Publish only complete bytes, and never replace a previous import.
-        with tempfile.NamedTemporaryFile(dir=workspace, delete=False) as staged:
-            temporary = Path(staged.name)
-            try:
-                staged.write(document.text.encode())
-                staged.flush()
-                os.link(temporary, destination)
-            finally:
-                temporary.unlink()
+        day = datetime.fromisoformat(document.cutoff).date().isoformat()
+        destination = publish_resource(workspace, f'resource/{day}/{document.filename}', document.text)
         return {'resource': str(destination)}
     with tempfile.TemporaryDirectory(prefix='pacbench-public-upload-') as staging:
         path = Path(staging) / document.filename

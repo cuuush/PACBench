@@ -14,7 +14,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
-from pacbench.evidence_store import save
+from pacbench.evidence_store import read_evaluation, save
 from pacbench.gateway.observer import PROTOCOL
 from pacbench.providers import HERMES_TOOLS, validate_native_deployment
 from pacbench.workflows.native import receipt_lineage
@@ -347,7 +347,7 @@ def ready_prefix(output, report, messages):
     if list((root/'turns').glob('*/turn.json')) or (root/'recall.json').exists():
         raise ValueError('Ingestion resume cannot replay or replace existing answers')
     if (root/'evaluation.json').exists() and any(
-            c.get('verdict') is not None for c in read(root/'evaluation.json').get('checks',[])):
+            c.get('verdict') is not None for c in read_evaluation(root/'evaluation.json').get('checks',[])):
         raise ValueError('Ingestion resume cannot replace existing grades')
     expected=daily_batches(messages,report['process_timezone'])
     schedule=report['ingestion_schedule']

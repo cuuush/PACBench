@@ -518,6 +518,23 @@ def upload_honcho_document(client, host, config, source, at):
                      'processing_baseline': baseline, 'messages': rows}
 
 
+def observe_honcho_import(root, sessions, acknowledgments):
+    from .honcho_clock import enabled, wait_for_batch
+    from .honcho_local import queue_errors
+    roles = json.loads(os.environ.get('PACBENCH_USAGE_ROLES', '{}'))
+    if enabled(root):
+        return wait_for_batch(root, acknowledgments, roles)
+    settings = json.loads((root / 'native-processing-settings.json').read_text())
+    minimum = {a['session_id']: a['processing_baseline']['total_work_units'] + len(a['messages'])
+               for a in acknowledgments}
+    statuses, ready, reason, health = wait_honcho_sessions(sessions, roles, minimum,
+        batch_grace_s=settings['deriver']['REPRESENTATION_BATCH_MAX_AGE_SECONDS'], read_errors=lambda: queue_errors(root))
+    return {'ready': ready, 'result': acknowledgments, 'processing_status': statuses, 'model_health': health,
+            'source_error_scope': 'submitted-source-sessions-v1',
+            'readiness': 'Native acknowledgments, new work enrollment and submitted-session processing complete' if ready else reason,
+            'readiness_scope': 'Finite isolated batch, submitted source sessions only; unrelated workspace work is not a barrier'}
+
+
 def honcho(source,root,at,processing_at):
     from honcho import Honcho
     from honcho.api_types import SessionPeerConfig
@@ -532,21 +549,9 @@ def honcho(source,root,at,processing_at):
     observer=host['aiPeer']
     client=Honcho(base_url=cfg['baseUrl'],workspace_id=host['workspace'],environment='local',max_retries=0,timeout=30)
     if os.environ.get('PACBENCH_HONCHO_SOURCE') == 'document':
-        from .honcho_clock import enabled, wait_for_batch
-        from .honcho_local import queue_errors
         session, ack = upload_honcho_document(client, host, native_config, source, at)
-        roles = json.loads(os.environ.get('PACBENCH_USAGE_ROLES', '{}'))
-        if enabled(root):
-            receipt = wait_for_batch(root, [ack], roles)
-        else:
-            minimum = {session.id: ack['processing_baseline']['total_work_units'] + len(ack['messages'])}
-            settings = json.loads((root / 'native-processing-settings.json').read_text())
-            statuses, ready, reason, health = wait_honcho_sessions([session], roles, minimum,
-                batch_grace_s=settings['deriver']['REPRESENTATION_BATCH_MAX_AGE_SECONDS'],
-                read_errors=lambda: queue_errors(root))
-            receipt = dict(ready=ready, readiness=reason, result=[ack], processing_status=statuses,
-                           model_health=health, source_error_scope='submitted-source-sessions-v1')
-        return {**receipt, 'interface': 'Honcho Session.upload_file', 'source_layout': 'document'}
+        return {**observe_honcho_import(root, [session], [ack]),
+                'interface': 'Honcho Session.upload_file', 'source_layout': 'document'}
     messages=json.loads((source/'messages.json').read_text())
     from provider_adapters.honcho_enrollment import ENVIRONMENT, PROTOCOL, LEGACY_PROTOCOL, source_peer_id, source_plans, verify_before_submission
     membership = None
@@ -559,7 +564,7 @@ def honcho(source,root,at,processing_at):
         membership_plans = {p['session_id']:p for p in source_plans(messages, host)}
     groups={}
     for message in messages:groups.setdefault((message['channel'],message['thread']),[]).append(message)
-    acknowledgments=[];sessions=[];minimum_work={}
+    acknowledgments=[];sessions=[]
     from pacbench.evidence_store import save
     journal_path=root/'ingestion-delivery'/source.name/'index.json'
     if journal_path.exists():raise RuntimeError('Existing native delivery receipt; refusing blind resubmission')
@@ -635,8 +640,7 @@ def honcho(source,root,at,processing_at):
             entry.update(state=state,last_chunk=index,acknowledged_messages=len(accepted))
             save(journal_path,journal)
         response,failure=add_honcho_messages(session,pending,checkpoint)
-        minimum_work[session.id]=baseline['total_work_units']+len(response)
-        acknowledgments.append({'session_id':session.id,'processing_baseline':baseline,'minimum_work_units':minimum_work[session.id],'observer':{'peer_id':observer,
+        acknowledgments.append({'session_id':session.id,'processing_baseline':baseline,'minimum_work_units':baseline['total_work_units']+len(response),'observer':{'peer_id':observer,
             'observe_me':observed.observe_me,'observe_others':observed.observe_others},
             'owner':({'peer_id':host['peerName'],'observe_me':owner.observe_me,'observe_others':owner.observe_others} if owner else None),
             'messages':[m.model_dump(mode='json') if hasattr(m,'model_dump') else {
@@ -647,22 +651,10 @@ def honcho(source,root,at,processing_at):
                 'result':acknowledgments,'native_error':failure,'delivery_journal':str(journal_path.relative_to(root)),
                 'readiness':'Native message delivery incomplete; no blind retry; processing not verified'}
     journal['state']='submitted';save(journal_path,journal)
-    defaults=json.loads((root/'native-processing-settings.json').read_text())
-    from provider_adapters.honcho_clock import enabled, wait_for_batch
     membership_fields = ({'membership_protocol':PROTOCOL,'membership_witness':membership}
                          if membership is not None else {})
-    if enabled(root):
-        return {**wait_for_batch(root, acknowledgments,
-            json.loads(os.environ.get('PACBENCH_USAGE_ROLES','{}'))), **membership_fields}
-    grace=defaults['deriver']['REPRESENTATION_BATCH_MAX_AGE_SECONDS']
-    from provider_adapters.honcho_local import queue_errors
-    statuses,done,reason,health=wait_honcho_sessions(sessions,json.loads(os.environ.get('PACBENCH_USAGE_ROLES','{}')),minimum_work,
-        batch_grace_s=grace,read_errors=lambda:queue_errors(root))
-    return {**membership_fields, 'ready':done,'interface':'Native Honcho session.add_messages(real source peers and timestamps)',
-        'result':acknowledgments,'processing_status':statuses,'model_health':health,
-        'source_error_scope':'submitted-source-sessions-v1',
-        'readiness':('Native acknowledgments, new work enrollment and submitted-session processing complete' if done else reason),
-        'readiness_scope':'Finite isolated batch, submitted source sessions only; unrelated workspace work is not a barrier'}
+    return {'interface':'Native Honcho session.add_messages(real source peers and timestamps)',
+            **observe_honcho_import(root, sessions, acknowledgments), **membership_fields}
 
 
 def wait_honcho_sessions(sessions,roles,minimum_work=None,*,batch_grace_s=0,read_errors=None):
@@ -699,7 +691,8 @@ def wait_honcho_sessions(sessions,roles,minimum_work=None,*,batch_grace_s=0,read
             if failures:
                 done=False;reason='Native Honcho submitted-source work failed; public completion counts include errors';break
         if roles:
-            health=provider_model_health(snapshot(roles))
+            capture=snapshot(roles)
+            health=provider_model_health(capture)
             if health['state']=='stop':
                 done=False;reason=health['reason'];break
             # A refusal is terminal: never wait for retries to find a reset.
@@ -707,7 +700,7 @@ def wait_honcho_sessions(sessions,roles,minimum_work=None,*,batch_grace_s=0,read
             try:require_live_cost_boundary()
             except RuntimeError as exc:
                 done=False;reason=str(exc);break
-            if any(c.get('http_status')==429 for c in snapshot(roles).get('calls',[])):
+            if any(c.get('http_status')==429 for c in capture.get('calls',[])):
                 done=False;reason='Gateway or upstream refused a request (HTTP 429); import stopped';break
         if done:break
         if elapsed>=batch_grace_s+900:

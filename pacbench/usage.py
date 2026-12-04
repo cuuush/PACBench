@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from pacbench.evidence_store import save
+from pacbench.evidence_store import read_evaluation, save
 from pacbench.gateway_client import STATE
 from pacbench.receipt_costs import request_record, retained_metadata
 from pacbench.receipt_costs import summarize as total
@@ -19,7 +19,7 @@ from pacbench.receipt_costs import summarize as total
 from .gateway_client import STATE
 
 
-def snapshot(roles, state=STATE, *, nonblocking=False):
+def snapshot(roles, state=STATE, *, nonblocking=False, query_window=None):
     if not roles:
         return {'state':'unavailable','reason':'No isolated gateway project mapping','calls':[]}
     if os.environ.get('PACBENCH_TRANSPORT') == 'openrouter':
@@ -28,7 +28,12 @@ def snapshot(roles, state=STATE, *, nonblocking=False):
         from .gateway_client import client_settings
         base, token = client_settings('usage-check')
         from urllib.parse import urlencode
-        query = urlencode({'project': list(roles)}, doseq=True)
+        params = {'project': list(roles)}
+        if query_window == 'start':
+            params['cursor'] = 'start'
+        elif isinstance(query_window, dict) and 'cursor' in query_window:
+            params.update(cursor=query_window['cursor'], pending=[call['id'] for call in query_window['calls']])
+        query = urlencode(params, doseq=True)
         request = urllib.request.Request(base.split('/p/', 1)[0] + '/usage?' + query,
                                          headers={'Authorization': 'Bearer ' + token})
         try:
@@ -45,7 +50,8 @@ def snapshot(roles, state=STATE, *, nonblocking=False):
             calls = [{**row, 'role': roles[row['project']]} for row in capture['calls']
                      if row['project'] in roles]
             return {'state': 'captured', 'at': datetime.now(timezone.utc).isoformat(),
-                    'calls': calls, 'transport': 'openrouter'}
+                    'calls': calls, 'transport': 'openrouter',
+                    **({'cursor': capture['cursor']} if 'cursor' in capture else {})}
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return {'state': 'unavailable', 'reason': type(exc).__name__, 'calls': []}
     try:
@@ -230,21 +236,26 @@ def refresh_window(capture, latest):
             'settlement_observed_at':latest.get('at')}
 
 
+def turn_snapshot(roles, previous='start'):
+    if os.environ.get('PACBENCH_TRANSPORT') == 'openrouter':
+        return snapshot(roles, query_window=previous)
+    return snapshot(roles)
+
+
 def tracked_turn(run_turn, prompt, *, usage_path, **kwargs):
-    from pacbench.evidence_store import save
     if (kwargs.get('extra_env') or {}).get('PACBENCH_INFERENCE_ROUTE') == 'codex-subscription':
         # Subscription requests do not appear in the Muse ledger. In
         # particular, an empty ledger is not evidence of zero calls or cost.
         # Hermes counters are session-cumulative, so preserve them as such
         # rather than attributing their totals to this individual turn.
         roles = json.loads((kwargs.get('extra_env') or {}).get('PACBENCH_USAGE_ROLES', '{}'))
-        before = snapshot(roles) if roles else None
+        before = turn_snapshot(roles) if roles else None
         result = None
         try:
             result = run_turn(prompt, **kwargs)
             return result
         finally:
-            provider_window = (window(before, snapshot(roles)) if roles else
+            provider_window = (window(before, turn_snapshot(roles, before)) if roles else
                                {'state': 'unavailable', 'reason': 'No provider gateway project mapping'})
             capture = {
                 'provider_gateway_window': provider_window,
@@ -260,11 +271,11 @@ def tracked_turn(run_turn, prompt, *, usage_path, **kwargs):
             }
             save(usage_path, capture)
     roles = json.loads((kwargs.get('extra_env') or {}).get('PACBENCH_USAGE_ROLES','{}'))
-    before = snapshot(roles)
+    before = turn_snapshot(roles)
     try:
         result=run_turn(prompt, **kwargs)
     finally:
-        capture=window(before,snapshot(roles))
+        capture=window(before, turn_snapshot(roles, before))
         capture['path_attribution_version']='native-completion-v1'
         save(usage_path,capture)
     attribute_provider_paths(result,capture)
@@ -590,7 +601,7 @@ def review(root,*,ledger=STATE/'ledger.sqlite3'):
             def totals(ids):
                 return role_totals([actual[id] for id in ids])
             records=[read_cost_record(p) for p in sorted((arm/'ingestion').glob('*.json'))]
-            evaluation=read_cost_record(arm/'evaluation.json') if (arm/'evaluation.json').exists() else {'checks':[],'counts':{}}
+            evaluation=read_evaluation(arm/'evaluation.json') if (arm/'evaluation.json').exists() else {'checks':[],'counts':{}}
             scores=[c.get('recovery',{}).get('score',{}) for c in evaluation['checks']]
             expected=len(read_cost_record(root/'evaluation-plan.json')['checks'])
             debt=processing_debt(arm,result['provider'])

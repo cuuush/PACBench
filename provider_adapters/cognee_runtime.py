@@ -95,6 +95,11 @@ def start(root, env, model, base, key):
         plan_config(root,model,base,key)['EMBEDDING_ENDPOINT'],interface='ollama'))
     plugin_source = source / "integrations/hermes-agent"
     child = {**os.environ, **env, **plan_config(root, model, base, key)}
+    if child.get('PACBENCH_TRANSPORT') == 'openrouter':
+        # The route and real local embedding were just checked. A second "say
+        # test" request can expire in Cognee's 30s preflight while awaiting
+        # budget admission. The actual graph extraction is still mandatory.
+        child['COGNEE_SKIP_CONNECTION_TEST'] = 'true'
     child['HF_HUB_CACHE'] = str(huggingface_model_cache(REPO))
     if child.get('PACBENCH_WORKFLOW_SCOPE'):
         child['HF_HUB_OFFLINE'] = '1'
@@ -163,6 +168,7 @@ def start(root, env, model, base, key):
     save(root / "native-server-setup.json", {"route": "Native Cognee1.6.8 local API; native Hermes HTTP transport to loopback",
         "provider_revision": revision, "endpoint": endpoint, "dataset": scope, "pid": process.pid,
         "health": health, "model": model, "sdk_model": "openai/" + model,
+        "native_connection_test_skipped": child.get('COGNEE_SKIP_CONNECTION_TEST') == 'true',
         "memory_backend": "local native SQLite, graph and vector stores; isolated roots",
         "hosted_memory_service": False, "embedding": "local Ollama nomic-embed-text",
         "bootstrap_defaults": "CACHING, AUTO_FEEDBACK, instructor mode, default local user and embedding pins match shipped plugin bootstrap",

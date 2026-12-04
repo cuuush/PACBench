@@ -98,7 +98,7 @@ def qualify_document(backend, *, service_url, dataset, text, timeout=300,
 
 def qualify_incremental_document(backend, *, service_url, dataset, text, prior,
         processing_status, timeout=600, poll_interval=1,
-        clock=time.monotonic, sleep=time.sleep,native_captures=()):
+        clock=time.monotonic, sleep=time.sleep,native_captures=(), blocking_upload=None):
     """Witness this new item's extraction, independent of an older run status.
 
     `prior` contains only previously verified source IDs and raw-content hashes.
@@ -144,8 +144,11 @@ def qualify_incremental_document(backend, *, service_url, dataset, text, prior,
     source_hash=hashlib.sha256(text.encode()).hexdigest()
     if source_hash in expected.values():
         raise QualificationError('Duplicate source; uncertain writes must not be resubmitted')
-    result=backend.remember_permanent(text=text,dataset=dataset,session_ids=[],timeout=remaining())
-    raw=getattr(result,'raw',{})
+    if blocking_upload is None:
+        result=backend.remember_permanent(text=text,dataset=dataset,session_ids=[],timeout=remaining())
+        raw=getattr(result,'raw',{})
+    else:
+        raw=blocking_upload(backend, text, dataset, remaining())
     if not isinstance(raw,dict) or raw.get('status') not in ('running','completed'):
         raise QualificationError('Native write lacks accepted status; outcome uncertain')
     statuses=[];observations=[];data_id=None
@@ -175,6 +178,8 @@ def qualify_incremental_document(backend, *, service_url, dataset, text, prior,
         if (data_id and status=='DATASET_PROCESSING_COMPLETED' and
                 set(ids)==set(expected)|{data_id} and all(i['completed'] for i in items)):
             break
+        if blocking_upload is not None:
+            raise QualificationError('Completed native import lacks graph or item completion evidence')
         sleep(min(poll_interval,remaining()))
     return {'protocol':'cognee-native-incremental-document-v2',
         'service':expected_url,'dataset':dataset,'dataset_id':dataset_id,

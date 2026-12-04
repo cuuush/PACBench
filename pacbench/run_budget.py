@@ -8,6 +8,7 @@ import math
 import os
 import re
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -173,9 +174,11 @@ class Budget:
         effort = request.get('reasoning_effort') or (reasoning.get('effort') if isinstance(reasoning, dict) else None)
         if isinstance(effort, str) and effort in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh'):
             row['request_reasoning_effort'] = effort
+        queued = time.monotonic()
         with self._settled:
             while not self._reserve(row, request, bound, peer_ports):
                 self._settled.wait()
+            row['admission_wait_s'] = round(time.monotonic() - queued, 6)
             self._active[row['id']] = bound
         stop = None
         try:
@@ -285,12 +288,14 @@ class Budget:
                 'auth_blocked': bool(denied)}
 
     def snapshot(self, projects=None):
-        rows = []
-        for call in self.ledger.rows(projects):
+        return self.capture(projects)['calls']
+
+    def capture(self, projects=None, cursor=None, pending=()):
+        capture = self.ledger.capture(projects, cursor, pending)
+        for call in capture['calls']:
             amount = _money(call['accounted'])
-            row = {**call, 'accounted_upper_bound_usd': float(amount)}
+            call['accounted_upper_bound_usd'] = float(amount)
             if call['state'] == 'settled':
-                row.update(actual_cost_usd=float(amount), actual_cost_usd_decimal=format(amount, 'f'),
+                call.update(actual_cost_usd=float(amount), actual_cost_usd_decimal=format(amount, 'f'),
                            actual_cost_source='openrouter.usage.cost')
-            rows.append(row)
-        return rows
+        return capture

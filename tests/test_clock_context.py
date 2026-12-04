@@ -51,6 +51,9 @@ def test_clock_metadata_in_provider_query_fails(tmp_path,monkeypatch):
 
 def test_repeated_natural_question_uses_current_hook_and_request_not_old_turn(tmp_path,monkeypatch):
     turn=witness(tmp_path,monkeypatch)
+    from pacbench.workflows.native import appended_rows, trace_position
+    trace = tmp_path / 'api-inputs.jsonl'
+    start = trace_position(trace)
     hook=json.loads((tmp_path/'context.jsonl').read_text())
     with (tmp_path/'context.jsonl').open('a') as f:f.write(json.dumps(hook)+'\n')
     body={'model':'selected-model','messages':[
@@ -59,6 +62,7 @@ def test_repeated_natural_question_uses_current_hook_and_request_not_old_turn(tm
     record('pacbench-test-driver',{'id':'request2','request':body})
     result=delivery(tmp_path,turn,before=['request1'],hook_before=1)
     assert result['state']=='pass' and result['api_input_ids']==['request2']
+    assert result == delivery(tmp_path,turn,inputs=appended_rows(trace, start),hook_before=1)
     assert result['native_query_index']==1
     assert delivery(tmp_path,turn,identifiers=['missing'],hook_index=1)['state']=='fail'
 

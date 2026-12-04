@@ -16,7 +16,7 @@ from pathlib import Path
 
 from pacbench import harness
 from pacbench.context_isolation import judge_question
-from pacbench.evidence_store import save
+from pacbench.evidence_store import read_evaluation, save
 from pacbench.gateway_client import (
     ModelAccessBlocked,
     SpendingBlocked,
@@ -705,7 +705,7 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
             collect_grade()
 
     if resume_prefix:
-        previous=json.loads((root/'evaluation.json').read_text())
+        previous=read_evaluation(root/'evaluation.json')
         if previous['context']!=context or len(previous['checks'])!=resume_prefix or previous.get('strict_memory_protocol')!=report.get('strict_memory_protocol') or previous.get('provider_name')!=report.get('provider_name'):raise ValueError('Resume prefix differs')
         for (row,contract,_),item in zip(checks[:resume_prefix],previous['checks']):
             if item['id']!=row['id'] or item['state'] not in {'diagnostic','strict-ungraded'} or item.get('recovery',{}).get('state','complete')!='complete':raise ValueError('Resume requires complete diagnostic prefix')
@@ -719,8 +719,14 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                 if decision!=json.loads((directory/'strict-memory.json').read_text()):raise ValueError('Strict recovery provenance differs')
                 state['strict']=decision['state']
             advance(state,turn,directory,provenance_version)
+    # Publish the order once. Each turn owns its live status until the final
+    # aggregate is written, including when an independent judge settles later.
+    live_report = {**report, 'checks': [], 'check_order': [row['id'] for row, _, _ in checks]}
+    if resume_prefix:
+        save(root / 'evaluation.json', live_report)
     else:
-        with (root / 'evaluation.json').open('x') as record:json.dump(report, record)
+        with (root / 'evaluation.json').open('x') as record:
+            json.dump(live_report, record)
     for row, contract, policy in checks[resume_prefix:]:
         while grading_jobs and grading_jobs[0][2].done():
             collect_grade()
@@ -733,7 +739,7 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
         item = {'id': row['id'], 'at': row['at'], 'session': key, 'contract_hash': contract.contract_hash,
                 'state': 'ungraded', 'verdict': None, 'reason': 'turn not complete'}
         report['checks'].append(item); outcomes[row['id']] = item
-        save(root / 'evaluation.json', report)
+        save(directory / 'status.json', item)
         dependency = outcomes.get(row.get('depends_on'))
         missing=next((outcomes[r] for r in row.get('requires',[]) if outcomes[r]['state']!='diagnostic'),None)
         if state['failed'] or dependency and dependency['state'] != 'diagnostic' or missing:
@@ -798,7 +804,7 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                         if decision['state']!='eligible':
                             item.update(state='strict-ungraded',reason='Source-assisted or unverified memory provenance',verdict=None)
                             advance(state,turn,directory,provenance_version)
-                            save(directory/'status.json',item);save(root/'evaluation.json',report)
+                            save(directory/'status.json',item)
                             continue
                     args = (row, contract, policy, turn, claims, grade_options(turn), state.copy(),
                             grade_answer, evidence)
@@ -815,13 +821,12 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
             except (ModelAccessBlocked,SpendingBlocked) as exc:
                 item.update(state='ungraded',verdict=None,error_type='access_blocked' if isinstance(exc,ModelAccessBlocked) else 'budget_blocked',reason=str(exc))
                 report.update(state=item['error_type'],reason=str(exc))
-                save(directory/'status.json',item);save(root/'evaluation.json',report)
+                save(directory/'status.json',item)
                 break
             except OperatorStop:
                 item.update(state='interrupted', verdict=None, reason='operator stop requested')
                 save(directory / 'status.json', item)
                 report['state'] = 'interrupted'
-                save(root / 'evaluation.json', report)
                 break
             except Exception as exc:
                 # Keep completed public history even if its judge failed. An
@@ -835,7 +840,6 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                 item.update(state='ungraded',verdict=None,reason=reason,
                     error_type='benchmark_contract' if isinstance(exc,BenchmarkContractError) else 'execution_or_judge')
         save(directory / 'status.json', item)
-        save(root / 'evaluation.json', report)
     drain_grades()
     if report['state'] in ('access_blocked', 'budget_blocked', 'interrupted'):
         save(root / 'evaluation.json', report)

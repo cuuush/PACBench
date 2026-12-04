@@ -278,8 +278,8 @@ def run_turn(prompt: str, *, at: str, home: Path, allowlist: str,
     provider_before = provider_trace_snapshot(env)
     context_trace = home.parent / 'context.jsonl'
     context_before = context_trace.read_bytes() if context_trace.exists() else b''
-    from pacbench.context_isolation import input_rows as api_input_rows
-    api_inputs_before=[r['request_id'] for r in api_input_rows(home.parent/'api-inputs.jsonl')]
+    from pacbench.workflows.native import trace_position
+    api_inputs_before = trace_position(home.parent / 'api-inputs.jsonl')
     started = time.monotonic()
     gateway_witness = None
     timeout_note = None
@@ -318,7 +318,7 @@ def run_turn(prompt: str, *, at: str, home: Path, allowlist: str,
                     capture_prefetch(preview, context_trace, context_before)
                     capture_clock_context(preview, home, env, api_inputs_before, context_before)
                     enforce_provider_tools(preview, env)
-                    if not preview.policy_blocks:
+                    if not preview.policy_blocks and preview.context_isolation['state'] == 'pass':
                         on_answer_ready(preview)
     except subprocess.TimeoutExpired as exc:
         timeout_note = f"Hermes turn timed out after {timeout_s}s (cmd: {' '.join(map(str, cmd))})"
@@ -381,7 +381,9 @@ def capture_clock_context(turn,home,env,before,context_before):
     from pacbench.context_isolation import NATIVE_QUESTION as NATIVE
     from pacbench.context_isolation import delivery
     if env.get('PACBENCH_API_INPUT_TRACE') and env.get('PACBENCH_CLOCK_CONTEXT_PROTOCOL')==NATIVE:
-        turn.clock_context=delivery(home.parent,turn,before=before,hook_before=len(context_before.splitlines()),protocol=NATIVE)
+        from pacbench.workflows.native import appended_rows
+        inputs = appended_rows(home.parent / 'api-inputs.jsonl', before)
+        turn.clock_context=delivery(home.parent,turn,inputs=inputs,hook_before=context_before.count(b'\n'),protocol=NATIVE)
         if turn.clock_context['state']!='pass':turn.policy_blocks+=1
 
 

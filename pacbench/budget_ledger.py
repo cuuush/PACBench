@@ -37,6 +37,8 @@ class Ledger:
                            'finished TEXT NOT NULL, stopped TEXT, auth_blocked INTEGER NOT NULL)')
                 db.execute('CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, project TEXT NOT NULL, data TEXT NOT NULL)')
                 db.execute('CREATE INDEX IF NOT EXISTS calls_by_project ON calls(project)')
+                db.execute("CREATE INDEX IF NOT EXISTS open_calls ON calls(project) "
+                           "WHERE json_extract(data, '$.finished') IS NULL")
                 current = db.execute('SELECT config FROM run').fetchone()
                 if current is None:
                     if not created and self.json_path is None:
@@ -76,13 +78,32 @@ class Ledger:
                 fcntl.flock(output, fcntl.LOCK_EX)
                 self._export(output)
 
-    def rows(self, projects=None):
+    def capture(self, projects, cursor=None, pending=()):
+        """A turn reads its new calls plus any older calls that could still settle."""
         with closing(self.connect()) as db:
-            sql = 'SELECT data FROM calls'
-            args = tuple(projects or ())
-            if args:
-                sql += ' WHERE project IN (' + ','.join('?' for _ in args) + ')'
-            return [json.loads(r[0]) for r in db.execute(sql + ' ORDER BY rowid', args)]
+            db.execute('BEGIN')
+            clauses, args = [], []
+            capture = {}
+            if projects:
+                clauses.append('project IN (' + ','.join('?' for _ in projects) + ')')
+                args.extend(projects)
+            if cursor == 'start':
+                capture['cursor'] = db.execute('SELECT COALESCE(MAX(rowid),0) FROM calls').fetchone()[0]
+                clauses.append("json_extract(data, '$.finished') IS NULL")
+            elif cursor is not None:
+                after = int(cursor)
+                if not 0 <= after < 2**63:
+                    raise ValueError('Invalid usage cursor')
+                changed = 'rowid > ?'
+                args.append(after)
+                if pending:
+                    changed += ' OR id IN (' + ','.join('?' for _ in pending) + ')'
+                    args.extend(pending)
+                clauses.append('(' + changed + ')')
+            where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
+            rows = db.execute('SELECT data FROM calls' + where + ' ORDER BY rowid', args)
+            capture['calls'] = [json.loads(data) for data, in rows]
+            return capture
 
     def state(self):
         with closing(self.connect()) as db:

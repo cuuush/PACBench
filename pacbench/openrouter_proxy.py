@@ -88,8 +88,13 @@ def make_server(port, token, api_key, budget, *, send=None):
             from urllib.parse import parse_qs, urlsplit
             parsed = urlsplit(self.path)
             if parsed.path == '/usage':
-                projects = parse_qs(parsed.query).get('project')
-                return self._reply(200, json.dumps({'state':'captured', 'calls':budget.snapshot(projects)}).encode())
+                params = parse_qs(parsed.query)
+                try:
+                    capture = budget.capture(params.get('project'), params.get('cursor', [None])[0],
+                                             params.get('pending', []))
+                except ValueError:
+                    return self._reply(400, b'{"error":"invalid_usage_cursor"}')
+                return self._reply(200, json.dumps({'state':'captured', **capture}).encode())
             if re.fullmatch(r'/p/[a-z0-9][a-z0-9_.-]{0,63}/v1/models', self.path):
                 return self._reply(200, json.dumps({'object':'list', 'data':[{'id':MODEL, 'object':'model'}]}).encode())
             return self._reply(404, b'{"error":"not_found"}')

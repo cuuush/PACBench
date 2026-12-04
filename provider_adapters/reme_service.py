@@ -55,27 +55,23 @@ def main():
         expected = [(item.get("metadata") or {}) for item in results]
         expected = [item for item in expected if item.get("path") and item.get("action") == "added"]
         witnesses = []
+        indexed = False
         store = app.context.components["file_store"]["default"]
         deadline = asyncio.get_running_loop().time() + 30
         while expected:
-            witnesses = []
-            for item in expected:
-                nodes = await store.get_nodes([item["path"]])
-                if len(nodes) == 1:
-                    node = nodes[0]
-                    witnesses.append({"path": node.path, "chunk_ids": list(node.chunk_ids),
-                        "front_matter": node.front_matter.model_dump(mode="json")})
-            if (len(witnesses) == len(expected) and all(w["chunk_ids"] and
-                    w["front_matter"].get("source_resource") == item.get("source_resource")
-                    for w, item in zip(witnesses, expected))):
-                break
-            if asyncio.get_running_loop().time() >= deadline:
+            nodes = await store.get_nodes([item["path"] for item in expected])
+            by_path = {node.path: node for node in nodes}
+            witnesses = [{"path": node.path, "chunk_ids": list(node.chunk_ids),
+                          "front_matter": node.front_matter.model_dump(mode="json")}
+                         for item in expected if (node := by_path.get(item["path"])) is not None]
+            indexed = len(by_path) == len(nodes) == len(witnesses) == len(expected) and all(
+                w["chunk_ids"] and w["front_matter"].get("source_resource") == item.get("source_resource")
+                for w, item in zip(witnesses, expected))
+            if indexed or asyncio.get_running_loop().time() >= deadline:
                 break
             await asyncio.sleep(.1)
         metadata = {**kwargs["metadata"], "observed_index_nodes": witnesses,
-                    "index_observation_complete": bool(expected) and len(witnesses) == len(expected)
-                        and all(w["chunk_ids"] and w["front_matter"].get("source_resource") == item.get("source_resource")
-                                for w, item in zip(witnesses, expected))}
+                    "index_observation_complete": indexed}
         record_resource_result(args.receipts, **{**kwargs, "metadata": metadata})
 
     app.context.metadata["qwenpaw_memory_result_hook"] = observe

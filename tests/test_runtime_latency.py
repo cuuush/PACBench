@@ -159,3 +159,83 @@ def test_independent_grade_overlaps_next_native_turn_and_preserves_history(tmp_p
                             judge_pool=pool, concurrent_judge=judge)
     assert result['state'] == 'diagnostic'
     assert len(prompts) == 2 and checks[0][1].question in prompts[1]
+
+
+def test_live_evaluation_survives_interruption_without_rewriting_prior_turns(tmp_path):
+    from pacbench.evidence_store import read_evaluation, save
+    from pacbench.workflows.native_run import run_checks
+    from tests.test_evaluation import checkpoints, correct_judge
+    from tests.test_week import runner_result
+
+    checks = checkpoints(tmp_path)
+    root = tmp_path / 'arm'
+    path = root / 'evaluation.json'
+    headers = []
+    def before_check(row, _):
+        headers.append(path.read_bytes())
+        live = read_evaluation(path)
+        assert [item['id'] for item in live['checks']] == [c[0]['id'] for c in checks[:len(headers)]]
+        if len(headers) == 2:
+            assert live['checks'][0]['state'] == 'diagnostic'
+            raise KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        run_checks(checks, 'isolated', root, correct_judge, '', {}, question_dir=tmp_path/'q',
+                   before_check=before_check, run_turn=lambda prompt, **kw: runner_result(prompt, kw))
+    assert headers[0] == headers[1]
+    assert [item['state'] for item in read_evaluation(path)['checks']] == ['diagnostic', 'ungraded']
+    with pytest.raises(ValueError, match='complete diagnostic prefix'):
+        run_checks(checks, 'isolated', root, correct_judge, '', {}, question_dir=tmp_path/'q', resume_prefix=2)
+    save(root/'turns'/checks[1][0]['id']/'status.json', {'id':'wrong'})
+    with pytest.raises(ValueError, match='does not match'):
+        read_evaluation(path)
+
+
+def test_openrouter_turn_window_keeps_new_and_late_calls_in_project(tmp_path, monkeypatch):
+    from pacbench.openrouter_proxy import make_server
+    from pacbench.openrouter_route import MODEL
+    from pacbench.run_budget import Budget
+    from pacbench.usage import turn_snapshot, window
+
+    budget = Budget(tmp_path/'calls.sqlite3', cap='1', context_tokens=100,
+                    prompt_per_million='1', completion_per_million='2', max_completion_tokens=50)
+    server = make_server(0, 'local-test', 'unused', budget)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    monkeypatch.setenv('PACBENCH_TRANSPORT', 'openrouter')
+    monkeypatch.setattr('pacbench.gateway_client.client_settings',
+                        lambda _: (f'http://127.0.0.1:{server.server_port}/p/test/v1','local-test'))
+    accepted, finish = threading.Event(), threading.Event()
+    body = {'model':MODEL}
+    def completed(_):
+        return 200, b'{"usage":{"cost":0.00001,"prompt_tokens":2,"completion_tokens":1}}'
+    def background(req):
+        accepted.set()
+        assert finish.wait(5)
+        return completed(req)
+    try:
+        budget.request('memory', body, completed)
+        with ThreadPoolExecutor(1) as pool:
+            background_request = pool.submit(budget.request, 'memory', body, background)
+            try:
+                assert accepted.wait(5)
+                roles = {'memory':'memory_provider'}
+                before = turn_snapshot(roles)
+                older, = before['calls']
+                assert older['finished'] is None
+                budget.request('different', body, completed)
+                budget.request('memory', body, completed)
+            finally:
+                finish.set()
+            background_request.result()
+        after = turn_snapshot(roles, before)
+        assert len(after['calls']) == 2
+        delta = window(before, after)
+        later, = delta['model_calls']
+        assert later['id'] != older['id']
+        assert [r['id'] for r in delta['late_settlements']] == [older['id']]
+        assert len(budget.snapshot()) == 4
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join()

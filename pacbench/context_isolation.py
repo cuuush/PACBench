@@ -255,19 +255,19 @@ def judge_question(turn):
     return turn.prompt
 
 
-def delivery(root, turn, *, before=(), identifiers=None, hook_before=0, hook_index=None, protocol=SYSTEM_CLOCK_PROTOCOL):
+def delivery(root, turn, *, before=(), identifiers=None, hook_before=0, hook_index=None,
+             protocol=SYSTEM_CLOCK_PROTOCOL, inputs=None, hooks=None):
     """Verify independently observed HTTP input and native provider query."""
-    from pacbench.context_isolation import PROXY_PROTOCOL
-    from pacbench.context_isolation import input_rows as rows
     record={'protocol':protocol,'at':turn.at,'state':'fail',
             'query_sha256':hashlib.sha256(turn.prompt.encode()).hexdigest()}
     try:
         if protocol not in (SYSTEM_CLOCK_PROTOCOL,NATIVE_QUESTION):raise ValueError('Unsupported actual-input protocol')
-        candidates=rows(root/'api-inputs.jsonl')
+        candidates = input_rows(root / TRACE_NAME) if inputs is None else list(inputs)
         if identifiers is not None:
             candidates=[r for r in candidates if r.get('request_id') in identifiers]
-        else:
-            candidates=[r for r in candidates if r.get('request_id') not in set(before)]
+        elif before:
+            previous = set(before)
+            candidates=[r for r in candidates if r.get('request_id') not in previous]
         if not candidates or identifiers is not None and len(candidates)!=len(identifiers):
             raise ValueError('Missing/ambiguous actual HTTP input witness')
         actor_ids=[];auxiliary_ids=[];continuation_ids=[]
@@ -314,8 +314,10 @@ def delivery(root, turn, *, before=(), identifiers=None, hook_before=0, hook_ind
             actor_ids.append(row['request_id'])
         if not actor_ids:
             raise ValueError('No actual answer request; auxiliary calls cannot prove clock delivery')
-        hooks=[json.loads(line) for line in (root/'context.jsonl').read_text().splitlines()]
-        matches=[(index,h) for index,h in enumerate(hooks) if index>=hook_before and
+        if hooks is None:
+            hooks = input_rows(root / 'context.jsonl')
+        selected_hooks = enumerate(hooks) if hook_index is None else [(hook_index, hooks[hook_index])]
+        matches=[(index,h) for index,h in selected_hooks if index>=hook_before and
                  (hook_index is None or index==hook_index) and h.get('session_id')==turn.session_id and
                  h.get('query')==turn.prompt and h.get('prefetch')==turn.prefetch_context]
         if len(matches)!=1:
@@ -426,7 +428,11 @@ def record_input(project, receipt):
 
 
 def input_rows(path):
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    try:
+        with path.open('rb') as stream:
+            return [json.loads(line) for line in stream]
+    except FileNotFoundError:
+        return []
 
 
 def record_memory(project,receipt):

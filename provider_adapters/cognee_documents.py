@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 import sys
 import time
@@ -9,6 +10,19 @@ from .cognee_completion import pipeline_rows, completed, require_idle
 
 from provider_adapters.cognee_local import qualify_incremental_document,QualificationError
 from provider_adapters.reme_memos_documents import document
+
+
+def upload_document(backend, text, dataset, timeout):
+    """Use Cognee's blocking document API so a failed graph build reaches the caller."""
+    from cognee_integration_hermes.http_backend import _multipart_body
+    content = text.encode('utf-8')
+    name = 'memory-' + hashlib.sha256(content).hexdigest()[:32] + '.txt'
+    form = _multipart_body({'datasetName': dataset, 'run_in_background': 'false'}, {'data': (name, content)})
+    result = backend._request('POST', '/api/v1/remember', timeout=timeout, multipart=form)
+    if (not isinstance(result, dict) or result.get('status') != 'completed' or result.get('error')
+            or result.get('improve_error') or result.get('improve_skipped') or result.get('after_run_error')):
+        raise QualificationError('Native blocking document import did not finish successfully')
+    return result
 
 
 def ingest(source, root):
@@ -27,7 +41,6 @@ def ingest(source, root):
         record=json.loads(path.read_text())
         recovery=root/'ingestion-recovery'/path.name
         if recovery.exists():
-            import hashlib
             overlay=json.loads(recovery.read_text())
             if overlay.get('original_record_sha256')!=hashlib.sha256(path.read_bytes()).hexdigest():
                 raise RuntimeError('Recovery evidence does not bind the original failed import')
@@ -51,19 +64,17 @@ def ingest(source, root):
             check_stop()
             time.sleep(.2)
     prior_ids={r['id'] for r in before}
-    deadline=time.monotonic()+1800
     from .cognee_capture_witness import captures
     native_captures=captures(root,prior)
     result = qualify_incremental_document(backend, service_url=config['service_url'],
-        dataset=config['dataset'], text=text, prior=prior, processing_status=processing_status, timeout=1800,native_captures=native_captures)
-    while True:
-        rows=pipeline_rows(root)
-        if completed(rows,prior_ids):break
-        if time.monotonic()>=deadline:raise RuntimeError('Native automatic improve did not finish; import remains incomplete')
-        time.sleep(1)
+        dataset=config['dataset'], text=text, prior=prior, processing_status=processing_status, timeout=1800,
+        native_captures=native_captures, blocking_upload=upload_document)
+    rows=pipeline_rows(root)
+    if not completed(rows,prior_ids):
+        raise QualificationError('Completed native import lacks automatic improve evidence')
     result['native_operation_completion']={'state':'pass','rows':[r for r in rows if r['id'] not in prior_ids]}
     return {**result, 'ready': result['processing_complete'],
-            'interface': 'Native Cognee remember_permanent /api/v1/remember',
+            'interface': 'Native Cognee /api/v1/remember (blocking document upload)',
             'ingestion_condition': 'native-document-extraction-v1',
             'document_sha256': digest, 'source_ids': manifest['source_ids'],
             'source_at': manifest['at'], 'hermes_ingestion_turns': 0}

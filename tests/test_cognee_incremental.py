@@ -78,3 +78,17 @@ def test_invalid_native_counts_fail_closed():
     with pytest.raises(QualificationError,match='completion response'):
         qualify(b,lambda **kw:wrong)
     assert b.writes==1
+
+
+def test_blocking_import_rejects_missing_completion_after_first_read():
+    backend = Backend()
+    reads = []
+    def upload(b, text, dataset, timeout):
+        b.remember_permanent(text=text, session_ids=[])
+        return {'status': 'completed'}
+    def incomplete(**kwargs):
+        reads.append(kwargs)
+        return status(False)
+    with pytest.raises(QualificationError, match='lacks graph or item completion'):
+        qualify(backend, incomplete, blocking_upload=upload)
+    assert backend.writes == len(reads) == 1

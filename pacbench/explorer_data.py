@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 from pacbench.corpus.sources import bundle_hash, messages_for
 
+from .evidence_store import read_evaluation
 from .model_calls import public_record
 
 
@@ -177,7 +178,8 @@ def native_run(run_dir: Path, runs_dir: Path, *, include_preflight=True):
             collection[key]['label'] += ' · historical only'
             collection[key]['provider_lifecycle'] = 'retired'
             collection[key]['retirement_reason'] = RETIRED_PROVIDERS[provider]
-        collection[key]['evaluation'] = read_json(arm / 'evaluation.json')
+        evaluation_path = arm / 'evaluation.json'
+        collection[key]['evaluation'] = read_evaluation(evaluation_path) if evaluation_path.exists() else None
         if collection[key]['evaluation']:
             for item in collection[key]['evaluation'].get('checks', []):
                 receipt = read_json(arm / 'turns' / item['id'] / 'write-readiness.json')

@@ -79,6 +79,10 @@ def audit(root: Path, *, providers=None) -> dict:
             raise ValueError('Unsupported evidence diagnostic protocol')
         if summary.get('judge_protocol', LEGACY_JUDGE_PROTOCOL) not in JUDGE_PROTOCOLS:
             raise ValueError('Unsupported semantic judge protocol')
+        answer_conditions = summary.get('answer_generation_conditions')
+        if answer_conditions is not None and (summary.get('inference_route') != 'openrouter' or
+                not isinstance(answer_conditions, dict) or answer_conditions.get('reasoning_effort') != 'low'):
+            raise ValueError('Invalid Hermes answer generation condition')
         judge_conditions=summary.get('judge_generation_conditions')
         if judge_conditions is not None:
             if not isinstance(judge_conditions, dict) or not judge_conditions:
@@ -190,6 +194,17 @@ def audit(root: Path, *, providers=None) -> dict:
                         f'{label}: non-provider schema exposed')
                     paths = [*arm.glob('recall.json'), *arm.glob('turns/*/turn.json'),
                         *arm.glob('followups/*/turn.json'), *arm.glob('turns/*/followups/*/turn.json')]
+                    verify_inputs = clock_protocol == CLOCK_CONTEXT or (
+                        clock_protocol == NATIVE and summary.get('inference_route') == 'openrouter')
+                    if verify_inputs:
+                        from .context_isolation import TRACE_NAME, delivery, input_rows
+                        requests = {}
+                        for index, row in enumerate(input_rows(arm / TRACE_NAME)):
+                            requests.setdefault(row['request_id'], []).append((index, row))
+                        hooks = input_rows(arm / 'context.jsonl')
+                        if answer_conditions:
+                            driver_efforts = {r['id']:r.get('request_reasoning_effort') for r in
+                                read(arm / 'model-usage.json')['calls'] if r.get('role') == 'hermes'}
                     for path in paths:
                         data = read(path)
                         if isinstance(data, dict) and 'tool_calls' in data and 'prompt' in data:
@@ -200,14 +215,19 @@ def audit(root: Path, *, providers=None) -> dict:
                                 check(call.is_file() and read(call).get('request',{}).get('reasoning_effort')==
                                       judge_conditions['reasoning_effort'],
                                       f'{label}: judge request differs from declared generation condition')
-                            if clock_protocol==CLOCK_CONTEXT or (clock_protocol==NATIVE and
-                                    summary.get('inference_route')=='openrouter'):
-                                from pacbench.context_isolation import delivery
+                            if verify_inputs:
                                 saved=data.get('clock_context') or {}
-                                observed=delivery(arm,TurnResult(**data),identifiers=saved.get('api_input_ids',[]),
-                                    hook_index=saved.get('native_query_index'),protocol=clock_protocol)
+                                ids = saved.get('api_input_ids', [])
+                                selected_rows = sorted(entry for id in set(ids) for entry in requests.get(id, ()))
+                                observed=delivery(arm,TurnResult(**data),identifiers=ids,
+                                    hook_index=saved.get('native_query_index'),protocol=clock_protocol,
+                                    inputs=(r for _, r in selected_rows), hooks=hooks)
                                 check(observed.get('state')=='pass' and observed==saved,
                                       f'{label}: actual system clock or natural provider query is unproven')
+                                if answer_conditions:
+                                    check(all(driver_efforts.get(id) == answer_conditions['reasoning_effort']
+                                              for id in saved.get('actor_api_input_ids', [])),
+                                          f'{label}: driver request differs from declared answer reasoning')
                             if summary.get('provenance_version')=='source-provenance-v3' and result['provider'] in {'cognee','memos','supermemory'}:
                                 from pacbench.source_policy import (
                                     observe_prefetch as observe,

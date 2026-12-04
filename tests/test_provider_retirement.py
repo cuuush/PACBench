@@ -38,7 +38,7 @@ def test_retired_plans_and_connector_do_not_touch_sdk_or_local_setup(tmp_path):
     from provider_adapters.document_connector import main
     from provider_adapters.byterover_local import configure
     with patch('pacbench.gateway_client.validate_route') as route, \
-         patch('provider_adapters.byterover_local.subprocess.run') as process:
+         patch('subprocess.run') as process:
         for action in [
                        lambda:provider_setup.openrouter_provider_plan('byterover',tmp_path),
                        lambda:main(['byterover',str(tmp_path),str(tmp_path),'now','now']),

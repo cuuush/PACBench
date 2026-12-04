@@ -733,7 +733,7 @@ def verify_completed(prior,provider,checks,plan,schedule,*,prefix=False):
  """Re-read frozen identities and native receipts before skipping valid work."""
  from pacbench.harness import TurnResult
  from pacbench.source_policy import classify_retention as classify
- prior=Path(prior);evaluation=prior/provider/'evaluation';report=json.loads((evaluation/'evaluation.json').read_text())
+ prior=Path(prior);evaluation=prior/provider/'evaluation';report=evidence_store.read_evaluation(evaluation/'evaluation.json')
  if (not prefix and report['state']!='diagnostic') or len(report['checks'])<len(checks):raise GatewayLifecycleError('Incomplete prior arm')
  for group in plan['groups']:
   if not any(q['id'] in {r['id'] for r,_,_ in checks} for q in group['questions']):continue
@@ -905,7 +905,7 @@ def verify_prefix(output,report,checks,*,allow_complete=False):
     from pacbench.harness import question_prompt
     from pacbench.workflows.source_plan import ready_sources
     provider=report['results'][0]['provider'];root=output/'repeat-1'/provider
-    evaluation=read(root/'evaluation.json');prefix=[]
+    evaluation=evidence_store.read_evaluation(root/'evaluation.json');prefix=[]
     strict=evaluation.get('strict_memory_protocol')
     if strict not in (None,'strict-memory-only-v1'):raise ValueError('Unknown retained strict memory protocol')
     sessions={}

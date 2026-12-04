@@ -270,9 +270,24 @@ def test_v3_supermemory_explicit_write_never_suppresses_final_capture(mode):
              'document_id':'other' if mode=='wrong-document' else 'conversation'}
     captures=[capture,capture] if mode=='duplicate-pair' else [capture]
     states=supermemory_status(client,'native-tag',['explicit'],['required'],captures)
-    listing.assert_called_once()
+    listing.assert_not_called()
     assert any(s['id']=='explicit' for s in states)
     assert complete('supermemory',states)==(mode=='done',False)
+
+
+def test_auto_capture_can_appear_after_the_turn_but_explicit_404_and_other_errors_propagate():
+    capture={'session':'session', 'document_id':'auto-id', 'user':'Hello', 'assistant':'Hi', 'binding':'turn'}
+    error=RuntimeError('missing')
+    error.status_code=404
+    client=SimpleNamespace(list=Mock(),documents=SimpleNamespace(get=Mock(side_effect=error)))
+    states=supermemory_status(client,'namespace',[],['session'],[capture])
+    assert states[-1]['missing_inputs']==['turn'] and not complete('supermemory',states)[0]
+    with pytest.raises(RuntimeError, match='missing'):
+        supermemory_status(client,'namespace',['auto-id'],['session'],[capture])
+    error.status_code=403
+    with pytest.raises(RuntimeError, match='missing'):
+        supermemory_status(client,'namespace',[],['session'],[capture])
+    client.list.assert_not_called()
 
 
 @pytest.mark.parametrize('mode',['done','assistant-pending','not-enrolled','user-only','explicit-missing','duplicate-turn'])

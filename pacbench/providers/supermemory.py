@@ -201,24 +201,41 @@ def read_release_processing(client, namespace, documents, *, deadline, other_ids
 def wait_for_settled_checkpoint(endpoint, key, namespace):
     """Read the legacy checkpoint inventory until every document is done."""
     deadline = time.monotonic() + 100
-    while True:
-        request = urllib.request.Request(
-            endpoint + '/v3/documents/list',
-            data=json.dumps({'containerTags': [namespace], 'includeContent': False, 'page': 1, 'limit': 50}).encode(),
-            headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'},
-        )
-        with urllib.request.urlopen(request, timeout=10) as response:
-            result = json.load(response)
-        inventory = [{'id': row.get('customId', row.get('custom_id')) or row['id'],
-                      'status': (row.get('system') or {}).get('status') or row.get('status')}
-                     for row in result['memories']]
-        if not inventory or len(inventory) >= 50 or any(row['status'] in ('failed', 'error', None) for row in inventory):
-            raise GatewayLifecycleError('Supermemory native document readiness unavailable')
-        if all(row['status'] == 'done' for row in inventory):
-            return inventory
-        if time.monotonic() >= deadline:
-            raise GatewayLifecycleError('Supermemory native writes remained queued')
-        time.sleep(.5)
+    headers = {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'}
+    while time.monotonic() < deadline:
+        documents = {}
+        total = None
+        page = 1
+        while total is None or len(documents) < total:
+            body = {'containerTags': [namespace], 'includeContent': False, 'page': page, 'limit': 100}
+            request = urllib.request.Request(endpoint + '/v3/documents/list', data=json.dumps(body).encode(), headers=headers)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise GatewayLifecycleError('Supermemory native writes remained queued')
+            with urllib.request.urlopen(request, timeout=min(10, remaining)) as response:
+                result = json.load(response)
+            info, rows = result['pagination'], result['memories']
+            if total is not None and info['totalItems'] != total:
+                break  # A later write appeared during pagination.
+            total = info['totalItems']
+            if (type(total) is not int or total <= 0 or info['currentPage'] != page or
+                    info['totalPages'] != ceil(total / 100) or len(rows) != min(100, total - len(documents))):
+                raise GatewayLifecycleError('Supermemory checkpoint inventory is incomplete')
+            pending = False
+            for row in rows:
+                ident = row.get('customId', row.get('custom_id')) or row['id']
+                status = (row.get('system') or {}).get('status') or row.get('status')
+                if not ident or ident in documents or status in ('failed', 'error', None):
+                    raise GatewayLifecycleError('Supermemory native document readiness unavailable')
+                documents[ident] = status
+                pending = pending or status != 'done'
+            if pending:
+                break
+            page += 1
+        else:
+            return [{'id': ident, 'status': status} for ident, status in documents.items()]
+        time.sleep(min(.5, max(0, deadline - time.monotonic())))
+    raise GatewayLifecycleError('Supermemory native writes remained queued')
 
 
 def same_submitted_text(observed,text):

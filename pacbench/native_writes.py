@@ -328,8 +328,12 @@ def supermemory_matches(value,captures):
 def supermemory_status(client,tag,ids,sessions,captures=None,*,endpoint=None,key=None):
     from provider_adapters.supermemory_native import document
     joint=bool(captures and any('assistant' in c for c in captures))
-    found=set(ids);page=1
-    while not ids or joint:
+    # The current plugin binds its automatic write to a specific public document ID.
+    # Older capture receipts only identify the session and still need discovery.
+    bound_ids = {c['document_id'] for c in captures} if joint and all(c.get('document_id') for c in captures) else set()
+    found = set(ids) | bound_ids
+    page = 1
+    while not bound_ids and (not ids or joint):
         response=client.list(tag,'documents',limit=100,page=page)
         value=response.model_dump(mode='json')
         rows=value.get('documents');pagination=value.get('pagination',{})
@@ -347,7 +351,12 @@ def supermemory_status(client,tag,ids,sessions,captures=None,*,endpoint=None,key
         page+=1
     statuses=[]
     for id in sorted(found):
-        value,status=document(client,tag,id,endpoint=endpoint,key=key)
+        try:
+            value,status=document(client,tag,id,endpoint=endpoint,key=key)
+        except Exception as error:
+            if id in bound_ids and id not in ids and getattr(error, 'status_code', None) == 404:
+                continue  # The automatic write may not have appeared yet.
+            raise
         statuses.append(status)
         if captures is not None and (not ids or joint):
             statuses[-1]['verified_inputs']=supermemory_matches(value,captures)

@@ -156,18 +156,35 @@ def settled_operations(endpoint,bank,*,deadline_s=70):
     from pacbench.hermes_gateway import GatewayLifecycleError
     async def read():
         client=Hindsight(endpoint,timeout=15,max_attempts=1)
+        timeout = asyncio.timeout(deadline_s)
         try:
-            deadline=time.monotonic()+deadline_s
-            while True:
-                result=await client.operations.list_operations(bank_id=bank,limit=100,offset=0)
-                ops=[item.model_dump(mode='json') for item in result.operations]
-                if len(ops)!=result.total or any(item['status']=='failed' for item in ops):
-                    raise GatewayLifecycleError('Hindsight native operation accounting failed')
-                if all(item['status']=='completed' for item in ops):
-                    return ops
-                if time.monotonic()>=deadline:
-                    raise GatewayLifecycleError('Hindsight observation operations did not drain')
-                await asyncio.sleep(.5)
+            async with timeout:
+                while True:
+                    operations = {}
+                    total = None
+                    while total is None or len(operations) < total:
+                        offset = len(operations)
+                        page = await client.operations.list_operations(bank_id=bank, limit=100, offset=offset)
+                        if page.bank_id != bank or page.offset != offset or page.total < 0:
+                            raise GatewayLifecycleError('Hindsight operation page differs from requested bank or offset')
+                        if total is not None and page.total != total:
+                            break  # More work arrived during the read. Observe the new inventory.
+                        total = page.total
+                        if len(page.operations) != min(100, total - offset):
+                            raise GatewayLifecycleError('Hindsight operation inventory is incomplete')
+                        for op in page.operations:
+                            if not op.id or op.id in operations or op.status in {'failed', 'cancelled', 'canceled'}:
+                                raise GatewayLifecycleError('Hindsight native operation accounting failed')
+                            operations[op.id] = op
+                        if any(op.status != 'completed' for op in page.operations):
+                            break  # Avoid fetching older pages while this page still has a writer.
+                    else:
+                        return [op.model_dump(mode='json') for op in operations.values()]
+                    await asyncio.sleep(.5)
+        except TimeoutError as exc:
+            if not timeout.expired():
+                raise
+            raise GatewayLifecycleError('Hindsight observation operations did not drain') from exc
         finally:await client.aclose()
     return asyncio.run(read())
 

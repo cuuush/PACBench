@@ -14,7 +14,7 @@ from pacbench.providers.supermemory import audit_supermemory_receipt
 from pacbench.workflows.source_plan import (
     SUPPORTED_VERSIONS,
     VERSION,
-    daily_batches,
+    daily_releases,
     document_text,
     processing_at,
     ready_sources,
@@ -36,17 +36,23 @@ def audit_ingestion(root, arm, messages, summary, *, import_only=False):
     schedule=summary['ingestion_schedule']
     version=summary.get('ingestion_version',VERSION)
     check(version in SUPPORTED_VERSIONS,'unsupported ingestion version')
-    batches=daily_batches(messages,summary['process_timezone'] or 'America/New_York')
-    check(len(schedule)==len(batches),'daily ingestion schedule incomplete')
+    zone = summary['process_timezone'] or 'America/New_York'
+    releases = daily_releases(messages, zone)
+    if summary.get('source_layout') == 'checkpoint-documents-v1':
+        from pacbench.workflows.delivery import document_releases
+        spec = json.loads((root / 'resolved-spec.json').read_text())
+        times = [row['at'] for row in spec.get('checks', [])] or [spec['question_at']]
+        releases = document_releases(releases, times, zone)
+    batches = list(releases)
+    check(len(schedule)==len(batches),'source release schedule incomplete')
     honcho_work={};honcho_rosters={};cognee_prior=[]
     cumulative=[]
     cumulative_mail=[]
-    for row,(day,batch) in zip(schedule,batches):
+    for row,(day,at,batch) in zip(schedule,batches):
         cumulative+=[m for m in batch if m['channel']=='imessage']
         cumulative_mail+=[m for m in batch if m['channel']=='email']
         source=root/'sources'/day
         meta=json.loads((source/'source.json').read_text())
-        at=max((m['collected_at'] for m in batch),key=datetime.fromisoformat)
         ids=[m['source_id'] for m in batch]
         text=document_text(batch,at,version=version)
         check(row['id']==day and row['at']==at and row['source_ids']==ids,'source availability schedule mismatch')
@@ -120,7 +126,11 @@ def audit_ingestion(root, arm, messages, summary, *, import_only=False):
                           'Honcho enrolled roster differs from original source membership')
                 except (ValueError,KeyError,TypeError):
                     errors.append('Honcho source membership cannot be qualified')
-            errors.extend(audit_honcho_receipt(batch,record.get('result',{}),honcho_work,honcho_rosters))
+            is_document = summary.get('source_layout') == 'checkpoint-documents-v1'
+            if is_document:
+                check(record.get('delivery') == 'document', 'Expected the native Honcho file interface')
+            errors.extend(audit_honcho_receipt(batch,record.get('result',{}),honcho_work,honcho_rosters,
+                                               document=(text, at) if is_document else None))
             declared = summary.get('provider_clocks',{}).get('honcho')
             check(record.get('result',{}).get('clock_protocol') == declared,
                   'Honcho native clock differs from declared trial condition')

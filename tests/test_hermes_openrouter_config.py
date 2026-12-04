@@ -72,24 +72,29 @@ def test_native_hermes_uses_run_owned_openrouter(tmp_path, monkeypatch):
         return 200, ('data: ' + json.dumps(response) + '\n\ndata: [DONE]\n\n').encode()
 
     monkeypatch.setattr(openrouter_proxy, 'send_openrouter', upstream)
-    home = tmp_path / 'hermes-home'
-    fallback = tmp_path / 'fallback-home'
-    fallback.mkdir()
+    home = tmp_path / 'run/arm/hermes-home'
+    fallback = home.parent / 'fallback-home'
     output = tmp_path / 'run'
     project = 'pacbench-test-hermes-driver'
 
     with openrouter_run.public_session(output, '5'):
+        fallback.mkdir(parents=True)
         url, token = client_settings(project)
         assert token != upstream_key
         provision_home(home, provider_plugin_src=None, provider_name='', model=MODEL,
                        model_provider='openrouter', model_base_url=url)
         assert not (home / 'auth.json').exists()
-        turn = harness.run_turn(
-            'What is the result of this smoke test?', at='2026-10-11T21:00:00-04:00',
-            home=home, allowlist='', timeout_s=30,
-            extra_env={'HOME': str(fallback), 'OPENROUTER_API_KEY': token,
-                       'OPENROUTER_API_BASE': url, 'OPENROUTER_BASE_URL': url,
-                       'PACBENCH_NO_BUILTIN_MEMORY': '1', 'PACBENCH_PROVIDER_ONLY': '1'})
+        from pacbench.context_isolation import NATIVE_QUESTION, judge_question
+        env = {'HOME': str(fallback), 'OPENROUTER_API_KEY': token, 'OPENROUTER_API_BASE': url,
+               'OPENROUTER_BASE_URL': url, 'PACBENCH_NO_BUILTIN_MEMORY': '1', 'PACBENCH_PROVIDER_ONLY': '1',
+               'PACBENCH_CLOCK_CONTEXT_PROTOCOL': NATIVE_QUESTION, 'PACBENCH_USAGE_ROLES': json.dumps({project:'hermes'})}
+        previews = []
+        with openrouter_run.public_input_trace(home.parent, env):
+            turn = harness.run_turn(
+                'What is the result of this smoke test?', at='2026-10-11T21:00:00-04:00',
+                home=home, allowlist='', timeout_s=30, extra_env=env,
+                on_answer_ready=lambda t: previews.append((judge_question(t), t.answer, t.hermes_gateway['stopped'])))
+        assert previews == [(judge_question(turn), turn.answer, False)]
         assert turn.returncode == 0 and turn.answer == 'Fixture completion.'
         assert turn.context_isolation['state'] == 'pass'
         auth_path = home / 'auth.json'
@@ -109,5 +114,6 @@ def test_native_hermes_uses_run_owned_openrouter(tmp_path, monkeypatch):
         assert call['provider_request']['only'] == [ENDPOINT]
 
     assert len(requests) == 1
+    assert requests[0].get('reasoning_effort', (requests[0].get('reasoning') or {}).get('effort')) == 'low'
     ledger = tmp_path / 'run.openrouter-private' / 'ledger.json'
     assert upstream_key not in ledger.read_text()

@@ -175,7 +175,7 @@ def audit_chain(turn,witness,config):
     """Read saved admission brackets; never query a live runtime or change time."""
     condition=config.get('dispatch_condition') or {}
     if (condition.get('version')!=VERSION or condition.get('startup')!=PRELUDE or
-        condition.get('lead_seconds')!=60):
+        condition.get('lead_seconds') not in (15, 60)):
         raise ValueError('Missing declared native admission/startup condition')
     rows=witness.get('native_submission') or []
     phases=['client-submit','gateway-received','pre-commit','post-commit']

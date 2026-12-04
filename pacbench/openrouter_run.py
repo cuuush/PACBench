@@ -199,9 +199,11 @@ def public_session(output, spend_limit_usd, *, before_start=None):
         raise PublicSessionError(f'Could not verify pricing and token bounds for {MODEL} on {ENDPOINT}. {reason}.') from None
 
     evidence.mkdir(mode=0o700, parents=True, exist_ok=False)
-    budget = Budget(evidence / 'ledger.json', cap=cap, new_run=True, **params)
+    budget = Budget(evidence / 'ledger.sqlite3', cap=cap, new_run=True, **params)
     (evidence / 'catalog.json').write_text(json.dumps(catalog, indent=2) + '\n', encoding='utf-8')
     with contextlib.ExitStack() as stack:
+        from .evidence_store import save
+        stack.callback(lambda: save(evidence / 'ledger.json', budget.ledger.state()))
         try:
             access = stack.enter_context(running_proxy(budget, api_key=api_key))
         except OSError as exc:

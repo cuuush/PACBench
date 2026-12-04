@@ -1,6 +1,12 @@
 """Run a frozen corpus against native providers and persist each ingestion, turn and grade."""
 from __future__ import annotations
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from contextvars import copy_context
+from copy import deepcopy
+from threading import Lock
 import json
 import os
 import shutil
@@ -23,7 +29,7 @@ from pacbench.judging.grade import (
     LEGACY_JUDGE_PROTOCOL,
     BenchmarkContractError,
     Claim,
-    grade_native_semantic,
+    grade_native_semantic, judge_prompt,
 )
 from pacbench.judging.recovery import freeze_policy, initial_effort, run_followups
 from pacbench.model_calls import ModelClient
@@ -107,7 +113,7 @@ def read_prepared(source: Path, max_messages: int | None) -> tuple[list[dict], o
 
 def run(source: Path | None, output: Path, max_messages: int | None = 150,
         repetitions: int = 1, *, smoke: bool = False, providers: list[str] | None = None,
-        question_dir: Path | None = None, honcho_clock: str = 'real',
+        question_dir: Path | None = None, honcho_clock: str | None = None,
         inference_route: str = 'muse-gateway', judge_reasoning_effort: str | None = None,
         judge_timeout_s: int = 180, recall_timeout_s: int = 180, report_blocked: bool = False) -> dict:
     for provider in providers or []:require_not_retired(provider)
@@ -135,6 +141,8 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
     if (not selected or len(unique) != len(selected)
             or providers is not None and not unique.issubset(provider_setup.provider_names())):
         raise ValueError("invalid or duplicate provider selection")
+    if honcho_clock is None:
+        honcho_clock = 'simulated' if source and inference_route == 'openrouter' and 'honcho' in selected else 'real'
     if honcho_clock not in ('real', 'simulated') or (honcho_clock == 'simulated' and (not source or 'honcho' not in selected)):
         raise ValueError('A simulated Honcho clock requires prepared source and the Honcho provider')
     if inference_route == 'openrouter':
@@ -162,10 +170,16 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
     from pacbench.process_cleanup import cleanup_run_processes
     atexit.register(cleanup_run_processes, output)
     results = []
+    summary_lock = Lock()
+    selected_order = {provider: index for index, provider in enumerate(selected)}
     report = {"state": "inventory", "results": results, "mode": "native-hermes",
               "builtin_memory": False, "tool_policy": TOOL_POLICY, "session_search": False,
               'ingestion_mode':'documents', 'selected_providers': selected}
     report['inference_route'] = inference_route
+    if inference_route == 'openrouter':
+        report['answer_generation_conditions'] = {'reasoning_effort': 'low', 'scope': 'Hermes driver requests'}
+    if inference_route == 'openrouter' and judge_reasoning_effort is None:
+        judge_reasoning_effort = 'low'
     if judge_reasoning_effort is not None:
         report['judge_generation_conditions']={'reasoning_effort':judge_reasoning_effort,
             'scope':'Benchmark judge only; native provider and Hermes settings unchanged'}
@@ -191,7 +205,7 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
     from pacbench.context_isolation import NATIVE_QUESTION as CLOCK_CONTEXT
     report['clock_context_protocol']=CLOCK_CONTEXT
     report['question_prompt_protocol']=harness.PROMPT_PROTOCOL
-    if source and 'honcho' in selected:
+    if source and 'honcho' in selected and inference_route != 'openrouter':
         from provider_adapters.honcho_enrollment import PROTOCOL as HONCHO_MEMBERSHIP
         report['provider_membership_protocols'] = {'honcho': HONCHO_MEMBERSHIP}
     if honcho_clock == 'simulated':
@@ -236,12 +250,17 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
         process_timezone = resolved.get('timezone', '')
         report['process_timezone'] = process_timezone
         source_timezone = process_timezone or 'America/New_York'
-        logical_documents = os.environ.get('PACBENCH_LOGICAL_DOCUMENTS_ONLY') == '1'
+        public = inference_route == 'openrouter'
+        question_times = [row['at'] for row, _, _ in evaluations] or [resolved['question_at']]
+        logical_documents = os.environ.get('PACBENCH_LOGICAL_DOCUMENTS_ONLY') == '1' or (public and 'memcal' not in selected)
+        if public:
+            report['source_layout'] = 'checkpoint-documents-v1'
         from pacbench.workflows.source_plan import VERSION as INGESTION_VERSION
         report.update(ingestion_version=INGESTION_VERSION,
                       document_provider_blockers=dict(BLOCKERS),
                       ingestion_schedule=prepare_sources(output, messages, source_timezone,
-                          native_fixtures=not logical_documents or 'memcal' in selected))
+                          native_fixtures=not logical_documents or 'memcal' in selected,
+                          question_times=question_times if public else None))
         report['source_transport_condition']='logical-document-metadata-v1' if logical_documents else 'native-source-fixtures-v1'
         report['strict_memory_only']=os.environ.get('PACBENCH_STRICT_MEMORY_ONLY')=='1'
         source_timelines = validate_evaluation_clocks(report['ingestion_schedule'], [p for p in selected if p not in BLOCKERS],
@@ -253,6 +272,13 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
             shutil.copyfile(source / 'evaluation-plan.json', output / 'evaluation-plan.json')
             shutil.copytree(source / 'evaluations', output / 'evaluations')
             report.update(evaluation_plan_hash=evaluation_plan['plan_hash'], evaluation_context=evaluation_plan['context'])
+        if public and evaluations:
+            from pacbench.corpus.evaluation import indexed_judge_evidence
+            evidence_index = indexed_judge_evidence(output, messages, resolved, evaluations,
+                evaluation_plan['context'], report['evidence_diagnostic_protocol'])
+        if evaluations:
+            ordered_times = sorted(set(question_times), key=datetime.fromisoformat)
+            next_times = {datetime.fromisoformat(at): later for at, later in zip(ordered_times, ordered_times[1:])}
         judge_base, judge_token = client_settings("pacbench-judge")
         model_judge = ModelClient(key=judge_token, model=driver.model_id,
                             url=judge_base + "/chat/completions",
@@ -298,7 +324,7 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
             needed = source_timelines[provider].ready(row['at'])
             if simulated:
                 env['PACBENCH_CLOCK_HORIZON'] = row['at']
-                later = next_checkpoint((r for r,_,_ in evaluations), row['at'])
+                later = next_times.get(datetime.fromisoformat(row['at']))
                 if later: env['PACBENCH_CLOCK_NEXT_CHECKPOINT'] = later
                 else: env.pop('PACBENCH_CLOCK_NEXT_CHECKPOINT', None)
             ingest_pending(needed, ingested, failed_batches, output, root, provider, env,
@@ -316,14 +342,22 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
             save(directory/'source-state.json',source_state(row['at'],ingested))
         def run_checkpoint_sequence():
             nonlocal interrupted, live_stopped
-            from pacbench.corpus.evaluation import judge_evidence
             def evidence_for_check(row):
-                return judge_evidence(output, messages, resolved, row, evaluation_plan['context'], diagnostic_version=report['evidence_diagnostic_protocol'])
-            sequence = run_checks(evaluations, evaluation_plan['context'], root, judge, allowlist, env,
-                                  question_dir=question_dir, before_check=import_before_check,
-                                  evidence_by_id=evidence_for_check,
-                                  turn_timeout_s=recall_timeout_s,
-                                  provenance_version=report['provenance_version'], diagnostic_version=report['evidence_diagnostic_protocol'], judge_protocol=report['judge_protocol'])
+                if public:
+                    return evidence_index[row['id']]
+                from pacbench.corpus.evaluation import judge_evidence
+                return judge_evidence(output, messages, resolved, row, evaluation_plan['context'],
+                                      diagnostic_version=report['evidence_diagnostic_protocol'])
+            # The original combined judge can start at the CLI result while the
+            # native gateway drains. Recovery still waits for its verified verdict.
+            with (ThreadPoolExecutor(max_workers=3) if inference_route == 'openrouter'
+                  else nullcontext(None)) as worker:
+                sequence = run_checks(evaluations, evaluation_plan['context'], root, judge, allowlist, env,
+                                      question_dir=question_dir, before_check=import_before_check,
+                                      judge_pool=worker, concurrent_judge=model_judge if worker else None,
+                                      evidence_by_id=evidence_for_check,
+                                      turn_timeout_s=recall_timeout_s,
+                                      provenance_version=report['provenance_version'], diagnostic_version=report['evidence_diagnostic_protocol'], judge_protocol=report['judge_protocol'])
             result.update(state=sequence['state'], checks=sequence['checks'], input_hash=report['input_hash'],
                           reason='' if sequence['state'] == 'diagnostic' else 'evaluation sequence incomplete')
             capability['live_verified'] = sequence['state'] == 'diagnostic'
@@ -414,6 +448,8 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
 
     def run_arm(provider, repetition):
         nonlocal interrupted, live_stopped
+        if interrupted or live_stopped:
+            return
         try:
             check_stop(stop_file)
         except OperatorStop:
@@ -425,7 +461,12 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
                       capability={'available': False, 'tools': []})
         if source:
             result['input_hash'] = report['input_hash']
-        results.append(result)
+        def publish():
+            with summary_lock:
+                key = (repetition, selected_order[provider])
+                published[key] = deepcopy(result)
+                results[:] = [published[k] for k in sorted(published)]
+                save(output / 'summary.json', report)
 
         def block(reason):
             result.update(state='blocked', reason=reason, capability={
@@ -504,7 +545,7 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
             if report.get('write_readiness_protocol'):
                 result['write_readiness_protocol'] = report['write_readiness_protocol']
             save(root/'status.json', result)
-            save(output/'summary.json', report)
+            publish()
 
             if capability.get('wiring_verified') is False:
                 result.update(state='invalid', reason='native read-only smoke failed')
@@ -534,6 +575,9 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
                 if collect_final_usage:
                     from pacbench.usage import snapshot
                     save(root/'model-usage.json', snapshot(json.loads(env['PACBENCH_USAGE_ROLES'])))
+            except provider_setup.UnverifiedShutdown as exc:
+                result.update(state='invalid', failure_phase='shutdown', reason=str(exc))
+                result['capability']['live_verified'] = False
             except BaseException as exc:
                 report['state'] = 'incomplete'
                 result.update(state='invalid', cleanup_error=type(exc).__name__)
@@ -542,13 +586,25 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
                 primary.add_note(f'Native arm cleanup failed: {type(exc).__name__}')
             finally:
                 save(root/'status.json', result)
-                save(output/'summary.json', report)
+                publish()
 
+    # Each provider owns a separate service, account, and native conversation.
+    # Repetitions of the same provider still run in order.
+    published = {}
+    workers = len(selected) if source and inference_route == 'openrouter' else 1
+    report['provider_workers'] = workers
     for repetition in range(1, repetitions + 1):
-        for provider in selected:
-            run_arm(provider, repetition)
-            if interrupted or live_stopped:
-                break
+        if workers == 1:
+            for provider in selected:
+                run_arm(provider, repetition)
+                if interrupted or live_stopped:
+                    break
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                jobs = [pool.submit(copy_context().run, run_arm, provider, repetition)
+                        for provider in selected]
+                for job in jobs:
+                    job.result()
         if interrupted or live_stopped:
             break
     report["state"] = ("diagnostic" if all(r["state"] == "diagnostic" for r in results)
@@ -585,7 +641,7 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
 
 
 def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, resume_prefix=0,
-               run_turn=None, budget_snapshot=None, before_check=None, evidence_by_id=None, provenance_version='source-provenance-v1', diagnostic_version=LEGACY_DIAGNOSTIC_VERSION, judge_protocol=LEGACY_JUDGE_PROTOCOL, turn_timeout_s=180, provider_name=None):
+               run_turn=None, budget_snapshot=None, before_check=None, evidence_by_id=None, provenance_version='source-provenance-v1', diagnostic_version=LEGACY_DIAGNOSTIC_VERSION, judge_protocol=LEGACY_JUDGE_PROTOCOL, turn_timeout_s=180, provider_name=None, judge_pool=None, concurrent_judge=None):
     from pacbench.process_cleanup import OperatorStop, check_stop
     native_turn = run_turn or harness.run_turn
     def run_turn(*args, **kwargs):
@@ -597,6 +653,57 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
     if provider_name:report['provider_name']=provider_name
     if env.get('PACBENCH_STRICT_MEMORY_ONLY',os.environ.get('PACBENCH_STRICT_MEMORY_ONLY'))=='1':report['strict_memory_protocol']='strict-memory-only-v1'
     root.mkdir(parents=True, exist_ok=True)
+    grading_jobs = deque()
+    required_later = {key for row, _, _ in checks for key in [row.get('depends_on'), *row.get('requires', [])] if key}
+
+    def finish_grade(row, contract, policy, turn, claims, options, state, generate, evidence):
+        directory = root / 'turns' / row['id']
+        behavior = row.get('kind') == 'behavior'
+        outcome = {}
+        grade = grade_native_semantic(row['id'], judge_question(turn), turn.answer, claims,
+            generate, record_path=directory / 'judgment.json', **options)
+        save(directory / 'grade.json', {'correct': grade.correct, 'missed': grade.missed,
+            'misrepresented': grade.misrepresented, 'claims': [vars(c) for c in grade.slots],
+            'recovery': grade.recovery, 'interaction': grade.interaction,
+            **({'evidence_diagnostic': grade.evidence_diagnostic} if grade.evidence_diagnostic is not None else {})})
+        outcome.update(verdict='pass' if grade.all_claims_correct else 'fail', interaction=grade.interaction)
+        if behavior:
+            # Scripted story replies and acknowledgements never get
+            # an omission-recovery question or persistence credit.
+            save(directory / 'behavior.json', {'state':'complete',
+                'initial_metrics':initial_effort(turn,state['previous'],inherited_path=state['path'],provenance_version=provenance_version),
+                'observable_only':True})
+            outcome.update(state='diagnostic', reason='')
+        else:
+            recovery = run_followups(contract=contract, plan=policy, grade=grade, initial_turn=turn,
+                output=directory / 'followups', judge=generate, home=root / 'hermes-home',
+                allowlist=allowlist, extra_env=env, question_dir=question_dir,
+                previous_turn=state['previous'], conversation=state['history'], inherited_path=state['path'],
+                run_turn=run_turn, budget_snapshot=budget_snapshot, provenance_version=provenance_version,
+                evidence_by_id=evidence, diagnostic_version=diagnostic_version, judge_protocol=judge_protocol, provider_name=provider_name)
+            outcome.update(state='diagnostic',
+                reason='' if recovery['state']=='complete' else 'Recovery diagnostics incomplete',
+                recovery={'state':recovery['state'],'score':recovery['score'],'attempts':recovery['attempts'],
+                    **({'score_state':recovery['score_state']} if 'score_state' in recovery else {})})
+        return outcome
+
+    def collect_grade():
+        item, directory, future = grading_jobs.popleft()
+        try:
+            item.update(future.result())
+        except (ModelAccessBlocked, SpendingBlocked, OperatorStop) as exc:
+            kind = ('access_blocked' if isinstance(exc, ModelAccessBlocked) else
+                    'budget_blocked' if isinstance(exc, SpendingBlocked) else 'interrupted')
+            item.update(state='ungraded', verdict=None, error_type=kind, reason=str(exc))
+            report.update(state=kind, reason=str(exc))
+        except Exception as exc:
+            item.update(state='ungraded', verdict=None, error_type='execution_or_judge', reason=type(exc).__name__)
+        save(directory / 'status.json', item)
+
+    def drain_grades():
+        while grading_jobs:
+            collect_grade()
+
     if resume_prefix:
         previous=json.loads((root/'evaluation.json').read_text())
         if previous['context']!=context or len(previous['checks'])!=resume_prefix or previous.get('strict_memory_protocol')!=report.get('strict_memory_protocol') or previous.get('provider_name')!=report.get('provider_name'):raise ValueError('Resume prefix differs')
@@ -615,6 +722,10 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
     else:
         with (root / 'evaluation.json').open('x') as record:json.dump(report, record)
     for row, contract, policy in checks[resume_prefix:]:
+        while grading_jobs and grading_jobs[0][2].done():
+            collect_grade()
+        if report['state'] in ('access_blocked', 'budget_blocked', 'interrupted'):
+            break
         key = session_key(row, context)
         state = sessions.setdefault(key, fresh_state())
         if provider_name:state['provider_name']=provider_name
@@ -633,9 +744,34 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
             turn = None
             try:
                 if before_check is not None:before_check(row, directory)
+                behavior = row.get('kind') == 'behavior'
+                claims = tuple(Claim(c.id, c.statement, c.evidence) for c in contract.claims)
+                evidence = evidence_by_id(row) if callable(evidence_by_id) else evidence_by_id
+
+                def grade_options(answer):
+                    inputs = (diagnostic_inputs(answer, contract, evidence, diagnostic_version=diagnostic_version)
+                              if evidence is not None else None)
+                    return dict(conversation=state['history'], assess_recovery=not behavior,
+                                assess_interaction='session' in row or behavior, diagnostic_inputs=inputs,
+                                diagnostic_version=diagnostic_version, judge_protocol=judge_protocol)
+
+                independent = (judge_pool is not None and row['id'] not in required_later and
+                               (behavior or len(claims) == 1))
+                pending = {}
+                def on_answer_ready(answer):
+                    check_stop(env.get('PACBENCH_STOP_FILE'))
+                    prompt = judge_prompt(judge_question(answer), answer.answer, claims, **grade_options(answer))
+                    pending[prompt] = judge_pool.submit(concurrent_judge, prompt)
+
+                def grade_answer(prompt, replies=pending, fallback=concurrent_judge if independent else judge):
+                    # Consume early work only if the final, independently verified inputs match exactly.
+                    check_stop(env.get('PACBENCH_STOP_FILE'))
+                    return replies[prompt].result() if prompt in replies else fallback(prompt)
+
+                early = {'on_answer_ready': on_answer_ready} if judge_pool and not report.get('strict_memory_protocol') else {}
                 turn = tracked_turn(run_turn, contract.question, usage_path=directory / 'usage.json', at=row['at'],
                     home=root / 'hermes-home', allowlist=allowlist, extra_env=env, timeout_s=turn_timeout_s,
-                    session_id=state['session'], session_started_at=state['session_started_at'])
+                    session_id=state['session'], session_started_at=state['session_started_at'], **early)
                 save(directory / 'turn.json', vars(turn))
                 if (turn.hermes_gateway or {}).get('version')=='checkpoint-session-v1':
                     from pacbench.workflows.turn_evidence import audit_transport
@@ -664,48 +800,29 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                             advance(state,turn,directory,provenance_version)
                             save(directory/'status.json',item);save(root/'evaluation.json',report)
                             continue
-                    behavior = row.get('kind') == 'behavior'
-                    interactive = 'session' in row or behavior
-                    grade = grade_native_semantic(row['id'], judge_question(turn), turn.answer,
-                        tuple(Claim(c.id, c.statement, c.evidence) for c in contract.claims), judge,
-                        record_path=directory / 'judgment.json', conversation=state['history'],
-                        assess_recovery=not behavior, assess_interaction=interactive,
-                        diagnostic_inputs=diagnostic_inputs(turn, contract, evidence_by_id(row) if callable(evidence_by_id) else evidence_by_id, diagnostic_version=diagnostic_version) if evidence_by_id is not None else None, diagnostic_version=diagnostic_version, judge_protocol=judge_protocol)
-                    save(directory / 'grade.json', {'correct': grade.correct, 'missed': grade.missed,
-                        'misrepresented': grade.misrepresented, 'claims': [vars(c) for c in grade.slots],
-                        'recovery': grade.recovery, 'interaction': grade.interaction,
-                        **({'evidence_diagnostic': grade.evidence_diagnostic} if grade.evidence_diagnostic is not None else {})})
-                    item.update(verdict='pass' if grade.all_claims_correct else 'fail', interaction=grade.interaction)
-                    if behavior:
-                        # Scripted story replies and acknowledgements never get
-                        # an omission-recovery question or persistence credit.
-                        save(directory / 'behavior.json', {'state':'complete',
-                            'initial_metrics':initial_effort(turn,state['previous'],inherited_path=state['path'],provenance_version=provenance_version),
-                            'observable_only':True})
-                        item.update(state='diagnostic', reason='')
+                    args = (row, contract, policy, turn, claims, grade_options(turn), state.copy(),
+                            grade_answer, evidence)
+                    if independent:
+                        # A single criterion cannot be both correct and implicitly missed.
+                        # Behavioral checks have no recovery. Neither can add a native turn.
+                        if len(grading_jobs) == 2:
+                            collect_grade()
+                        grading_jobs.append((item, directory, judge_pool.submit(finish_grade, *args)))
+                        item.update(state='judging', reason='Awaiting independent grade')
                     else:
-                        recovery = run_followups(contract=contract, plan=policy, grade=grade, initial_turn=turn,
-                            output=directory / 'followups', judge=judge, home=root / 'hermes-home',
-                            allowlist=allowlist, extra_env=env, question_dir=question_dir,
-                            previous_turn=state['previous'], conversation=state['history'], inherited_path=state['path'],
-                            run_turn=run_turn, budget_snapshot=budget_snapshot, provenance_version=provenance_version,
-                            evidence_by_id=(evidence_by_id(row) if callable(evidence_by_id) else evidence_by_id), diagnostic_version=diagnostic_version, judge_protocol=judge_protocol, provider_name=provider_name)
-                        item.update(state='diagnostic',
-                            reason='' if recovery['state']=='complete' else 'Recovery diagnostics incomplete',
-                            recovery={'state':recovery['state'],'score':recovery['score'],'attempts':recovery['attempts'],
-                                **({'score_state':recovery['score_state']} if 'score_state' in recovery else {})})
+                        item.update(finish_grade(*args))
                     advance(state,turn,directory,provenance_version)
             except (ModelAccessBlocked,SpendingBlocked) as exc:
                 item.update(state='ungraded',verdict=None,error_type='access_blocked' if isinstance(exc,ModelAccessBlocked) else 'budget_blocked',reason=str(exc))
                 report.update(state=item['error_type'],reason=str(exc))
                 save(directory/'status.json',item);save(root/'evaluation.json',report)
-                return report
+                break
             except OperatorStop:
                 item.update(state='interrupted', verdict=None, reason='operator stop requested')
                 save(directory / 'status.json', item)
                 report['state'] = 'interrupted'
                 save(root / 'evaluation.json', report)
-                return report
+                break
             except Exception as exc:
                 # Keep completed public history even if its judge failed. An
                 # execution failure poisons that session, not independent ones.
@@ -719,6 +836,10 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                     error_type='benchmark_contract' if isinstance(exc,BenchmarkContractError) else 'execution_or_judge')
         save(directory / 'status.json', item)
         save(root / 'evaluation.json', report)
+    drain_grades()
+    if report['state'] in ('access_blocked', 'budget_blocked', 'interrupted'):
+        save(root / 'evaluation.json', report)
+        return report
     report['state'] = ('diagnostic' if all((x['state']=='diagnostic' and
         x.get('recovery',{}).get('state','complete')=='complete') or
         x['state']=='strict-ungraded' or x['state']=='skipped' and x['reason']=='Scripted clarification reply was not requested' for x in report['checks']) else 'partial')

@@ -274,12 +274,14 @@ def read(env):
     if not endpoint.startswith('http://127.0.0.1:'):raise ValueError('Nonlocal trace server')
     base=endpoint.rstrip('/')+'/v1/default/banks/'+urllib.parse.quote(env['HINDSIGHT_BANK_ID'],safe='')
     rows=[]
-    for offset in range(0,10000,100):
+    while True:
+        offset = len(rows)
         query=urllib.parse.urlencode({'operation':'reflect','call_type':'llm','limit':100,'offset':offset})
         with urllib.request.urlopen(base+'/llm-requests?'+query,timeout=10) as response:value=json.load(response)
         rows.extend(value['items'])
         if len(rows)>=value['total']:return rows
-    raise ValueError('Native trace pagination exceeded bound')
+        if not value['items']:
+            raise ValueError('Native trace inventory ended before its reported total')
 
 
 def snapshot(env):
@@ -354,7 +356,8 @@ def capture(env,before,turn):
         if before.get('error'):raise ValueError('Initial native trace snapshot unavailable')
         # The native writer flushes every 0.5 seconds. Allow its ordinary
         # flush, then stop as soon as explicit reflection coverage is complete.
-        started=time.monotonic();earliest=started+0.75;deadline=started+3
+        started=time.monotonic();deadline=started+3
+        time.sleep(0.75)
         known=set(before['ids'])
         expected=Counter((c.get('input',c.get('arguments',{})) or {}).get('query')
                          for c in turn.tool_calls if c.get('name')=='hindsight_reflect')
@@ -365,7 +368,7 @@ def capture(env,before,turn):
             traces=convert(delta,turn)
             observed=Counter(t['record']['query'] for t in traces if t['attribution']=='explicit-query-match' and t['record']['complete'])
             now=time.monotonic()
-            if now>=deadline or now>=earliest and not expected-observed:break
+            if now>=deadline or not expected-observed:break
             time.sleep(0.25)
         if expected-observed:traces.append({'provider':'hindsight','error':'Native reflection trace coverage incomplete'})
         if witness:

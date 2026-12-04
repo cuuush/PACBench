@@ -156,7 +156,7 @@ def test_public_session_forwards_with_key_enforces_cap_and_cleans_up(tmp_path, m
         urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=1)
     evidence = tmp_path / 'run.openrouter-private'
     for file in evidence.iterdir():
-        assert key not in file.read_text() and token not in file.read_text()
+        assert key.encode() not in file.read_bytes() and token.encode() not in file.read_bytes()
     ledger = json.loads((evidence / 'ledger.json').read_text())
     assert ledger['calls'][0]['accounted'] == '0.0001'
     assert ledger['spending_stop']['reason'] == 'budget_refused'

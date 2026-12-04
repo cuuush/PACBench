@@ -27,10 +27,20 @@ def snapshot(roles, state=STATE, *, nonblocking=False):
 
         from .gateway_client import client_settings
         base, token = client_settings('usage-check')
-        request = urllib.request.Request(base.split('/p/', 1)[0] + '/usage',
+        from urllib.parse import urlencode
+        query = urlencode({'project': list(roles)}, doseq=True)
+        request = urllib.request.Request(base.split('/p/', 1)[0] + '/usage?' + query,
                                          headers={'Authorization': 'Bearer ' + token})
         try:
-            with urllib.request.urlopen(request, timeout=10) as response:
+            try:
+                response = urllib.request.urlopen(request, timeout=10)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+                exc.close()
+                request.full_url = request.full_url.split('?', 1)[0]
+                response = urllib.request.urlopen(request, timeout=10)
+            with response:
                 capture = json.load(response)
             calls = [{**row, 'role': roles[row['project']]} for row in capture['calls']
                      if row['project'] in roles]

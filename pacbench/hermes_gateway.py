@@ -336,6 +336,7 @@ asyncio.run(main())
 
 def drain_then_close(owner,turn,folder,clock_evidence):
  import hashlib
+ from pacbench.gateway.observer import PROTOCOL
 
  from pacbench.gateway_reuse import atomic
  nonce=(clock_evidence or {}).get('descriptor',{}).get('nonce')
@@ -358,7 +359,7 @@ def drain_then_close(owner,turn,folder,clock_evidence):
    while True:
     _identity(owner.home,owner.witness['pid'])
     last=json.loads((owner.home/'reuse-observer.json').read_text())
-    if any(last.get(k)!=v for k,v in {'protocol':'fixed-checkpoint-gateway-reuse-v1','pid':owner.witness['pid'],'start_time':owner.witness['start_time'],
+    if any(last.get(k)!=v for k,v in {'protocol':PROTOCOL,'pid':owner.witness['pid'],'start_time':owner.witness['start_time'],
        'observer_sha256':owner.pins['reuse_observer_sha256']}.items()):raise GatewayLifecycleError('Pre-close observer identity differs')
     if last.get('native_failures') or last.get('application_clock',{}).get('nonce')!=nonce:
      raise GatewayLifecycleError('Native pre-close failure or changed clock')

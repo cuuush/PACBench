@@ -44,22 +44,27 @@ def plan_run(manifest, output, providers):
         validate_evaluation_clocks,
     )
 
+    from pacbench.workflows.delivery import document_releases
+
     with open_prepared(manifest, portable=True) as corpus:
         messages, spec, corpus_hash = corpus.messages, corpus.resolved, corpus.corpus_hash
         questions = [{'id': row['id'], 'at': row['at'], 'criteria': len(item.claims)}
                      for row, item, _ in corpus.questions]
         chronological = bool(corpus.evaluations)
     zone = spec.get('timezone') or 'America/New_York'
-    schedule = [{'id': day, 'at': at, 'messages': len(batch)} for day, at, batch in daily_releases(messages, zone)]
+    days = list(daily_releases(messages, zone))
+    schedule = [{'id': day, 'at': at, 'messages': len(batch)} for day, at, batch in days]
+    imports = list(document_releases(days, [q['at'] for q in questions], zone))
     validate_evaluation_clocks(schedule, providers, [row['at'] for row in questions], zone, chronological=chronological)
     report = {'state': 'planned', 'corpus_hash': corpus_hash, 'selected_providers': providers,
               'message_count': len(messages), 'ingestion_days': len(schedule), 'ingestion_schedule': schedule,
+              'document_imports_per_provider': len(imports), 'document_message_counts': [len(batch) for _, _, batch in imports],
               'questions': questions, 'planned_questions': len(questions),
               'planned_criteria': sum(row['criteria'] for row in questions)}
     output.mkdir(parents=True, exist_ok=False)
     save(output / 'summary.json', report)
     print(f"Planned {len(providers)} providers, {len(schedule)} source days, {len(questions)} questions and "
-          f"{report['planned_criteria']} criteria per provider.")
+          f"{report['planned_criteria']} criteria per provider. {len(imports)} document release(s) per provider.")
     print(output / 'summary.json')
     return 0
 

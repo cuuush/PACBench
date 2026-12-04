@@ -85,8 +85,11 @@ def make_server(port, token, api_key, budget, *, send=None):
                 return self._reply(401, b'{"error":"unauthorized"}')
             if self.path == '/health':
                 return self._reply(200, json.dumps(budget.health()).encode())
-            if self.path == '/usage':
-                return self._reply(200, json.dumps({'state':'captured', 'calls':budget.snapshot()}).encode())
+            from urllib.parse import parse_qs, urlsplit
+            parsed = urlsplit(self.path)
+            if parsed.path == '/usage':
+                projects = parse_qs(parsed.query).get('project')
+                return self._reply(200, json.dumps({'state':'captured', 'calls':budget.snapshot(projects)}).encode())
             if re.fullmatch(r'/p/[a-z0-9][a-z0-9_.-]{0,63}/v1/models', self.path):
                 return self._reply(200, json.dumps({'object':'list', 'data':[{'id':MODEL, 'object':'model'}]}).encode())
             return self._reply(404, b'{"error":"not_found"}')
@@ -124,7 +127,8 @@ def make_server(port, token, api_key, budget, *, send=None):
                     raise ValueError()
                 sender = send or (lambda request: send_openrouter(request, api_key, budget=budget,
                                                                  stream_callback=forward))
-                status, data = budget.request(match.group(1), body, sender)
+                status, data = budget.request(match.group(1), body, sender,
+                                              peer_ports=(self.client_address[1], self.server.server_port))
                 if streaming_started or client_closed:
                     return
                 return self._reply(status, data, stream=bool(body.get('stream')))

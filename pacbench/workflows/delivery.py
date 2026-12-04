@@ -177,14 +177,40 @@ def remove_duplicate_stdout(record):
     return True
 
 
+def document_releases(releases, question_times, timezone):
+    """Combine source days that first become visible at the same evaluation."""
+    from bisect import bisect_left
+    from itertools import groupby
+
+    questions = sorted(datetime.fromisoformat(at) for at in question_times)
+    def first_question(release):
+        _, at, _ = release
+        start = datetime.fromisoformat(at)
+        ready = datetime.fromisoformat(source_plan.processing_at(at, None, timezone))
+        index = bisect_left(questions, start)
+        if index == len(questions) or questions[index] < ready:
+            raise ValueError('Evaluation precedes source availability or native processing')
+        return index
+
+    for _, group in groupby(releases, key=first_question):
+        days = list(group)
+        day, at, _ = days[-1]
+        messages = [m for _, _, batch in days for m in batch]
+        messages.sort(key=lambda m: (datetime.fromisoformat(m['written_at']), m['source_id']))
+        yield day, at, messages
+
+
 def prepare_sources(output, messages, timezone, *, native_fixtures=True, membership_condition=None,
-                    observed_email_headers_only=False):
+                    observed_email_headers_only=False, question_times=None):
     from pacbench.email_fixture import append_emails
     from pacbench.imessage_fixture import append_messages
     schedule=[]
     previous=None
     previous_mail=None
-    for day, at, batch in source_plan.daily_releases(messages, timezone):
+    releases = source_plan.daily_releases(messages, timezone)
+    if question_times is not None:
+        releases = document_releases(releases, question_times, timezone)
+    for day, at, batch in releases:
         root=output/'sources'/day
         root.mkdir(parents=True)
         text=source_plan.document_text(batch,at)
@@ -249,7 +275,7 @@ def ingest_day(provider, source, root, env, at, timezone, *, timeout_s=None):
             'processing_timeout_s':timeout_s,
             'document_sha256':hashlib.sha256((source/'messages.txt').read_bytes()).hexdigest(),
             'source_ids':json.loads((source/'source.json').read_text())['source_ids'],
-            'delivery':('native-sources' if provider=='memcal' else 'native-messages' if provider=='honcho' else 'document'),
+            'delivery':('native-sources' if provider=='memcal' else 'native-messages' if provider=='honcho' and env.get('PACBENCH_HONCHO_SOURCE') != 'document' else 'document'),
             'hermes_ingestion_turns':0,'state':'failed','ready':False}
     try:
         if provider == 'honcho':

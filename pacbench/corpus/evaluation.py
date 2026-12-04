@@ -70,16 +70,21 @@ def visible_messages(messages, at):
     return [m for m in messages if datetime.fromisoformat(m['collected_at']) <= clock]
 
 
+def public_prompt_evidence(row, context, structured_sessions):
+    session = (row.get('session') or ('shared' if context == 'shared' else row['id'])
+               ) if structured_sessions else row.get('session', 'shared')
+    return {'source_id': 'assistant-user:' + row['id'], 'written_at': row['at'],
+            **({'channel': 'assistant', 'thread': session} if structured_sessions else {}),
+            'sender': 'Me', 'text': f"[assistant session {session}] {row['prompt']}"}
+
+
 def contract_evidence(messages, checks, current, context='shared', *, structured_sessions=True):
     available=visible_messages(messages,current['at'])
     if not any('session' in c or c.get('kind')=='behavior' for c in checks):return available
     # Planned public user instructions establish intended state, never an
     # invented successful assistant reply. This evidence is judge-only.
     for row in checks:
-        session=(row.get('session') or ('shared' if context=='shared' else row['id'])) if structured_sessions else row.get('session','shared')
-        available.append({'source_id':'assistant-user:'+row['id'],'written_at':row['at'],
-            **({'channel':'assistant','thread':session} if structured_sessions else {}),
-            'sender':'Me','text':f"[assistant session {session}] {row['prompt']}"})
+        available.append(public_prompt_evidence(row, context, structured_sessions))
         if row['id']==current['id']:break
     return available
 
@@ -91,6 +96,35 @@ def judge_evidence(root, messages, resolved, row, context, *, diagnostic_version
     available = contract_evidence(messages, resolved['checks'], row, context,
         structured_sessions=document.get('evidence_version') == EVIDENCE_VERSION)
     return source_evidence(available, diagnostic_version)
+
+
+def indexed_judge_evidence(root, messages, resolved, evaluations, context, version):
+    """Resolve only the frozen citations used by the judge, once across providers."""
+    sources = {m['source_id']: m for m in messages}
+    checks = resolved['checks']
+    prompts = {}
+    if any('session' in c or c.get('kind') == 'behavior' for c in checks):
+        prompts = {r['id']: (i, r) for i, r in enumerate(checks)}
+    by_check = {}
+    for number, (row, contract, _) in enumerate(evaluations):
+        now = datetime.fromisoformat(row['at'])
+        cited = dict.fromkeys(e for c in contract.claims for e in c.evidence)
+        available = []
+        structured = None
+        for identifier in cited:
+            message = sources.get(identifier)
+            if message and datetime.fromisoformat(message['collected_at']) <= now:
+                available.append(message)
+            if identifier.startswith('assistant-user:') and identifier.removeprefix('assistant-user:') in prompts:
+                i, prior = prompts[identifier.removeprefix('assistant-user:')]
+                if i > number:
+                    continue
+                if structured is None:
+                    document = read_json(root / 'evaluations' / row['id'] / 'contract.json')
+                    structured = document.get('evidence_version') == EVIDENCE_VERSION
+                available.append(public_prompt_evidence(prior, context, structured))
+        by_check[row['id']] = source_evidence(available, version)
+    return by_check
 
 
 def source_evidence(messages, diagnostic_version):

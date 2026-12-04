@@ -27,6 +27,8 @@ from pacbench.provider_clock import LIBRARY, LIBRARY_SHA256, LEGACY_LIBRARY_SHA2
 VERSION = 'honcho-wall-clock-v5'
 SUPPORTED = ('honcho-wall-clock-v1','honcho-wall-clock-v2','honcho-wall-clock-v3','honcho-wall-clock-v4', VERSION)
 START_TOLERANCE_S = 5
+STARTUP_LEAD_S = 15
+BUSY_FIELDS = ('claims', 'eligible', 'embeddings', 'busy_connections')
 CONFIG = 'provider-clock.json'
 
 
@@ -44,7 +46,7 @@ def create(root: Path, at: str) -> ProviderClock:
         'overhead_fallback': 'native-clock-runs; no rewind; scripted checkpoint gates remain enforced',
         'source_timestamps': 'unchanged', 'native_batching': 'unchanged',
         'dispatch_condition':{'version':clock_dispatch.VERSION,'startup':clock_dispatch.PRELUDE,
-            'lead_seconds':60,'source_sha256':hashlib.sha256(Path(clock_dispatch.__file__).read_bytes()).hexdigest()},
+            'lead_seconds':STARTUP_LEAD_S,'source_sha256':hashlib.sha256(Path(clock_dispatch.__file__).read_bytes()).hexdigest()},
         'python_clock':{**metadata,'protocol':PYTHON_CLOCK,'extensions_by_abi':PACKAGE_C_SHA256,
                         'os_clock':'real','tls_clock':'real','shared_offset':'per-read; no polling'},
         'scope': 'PostgreSQL uses libfaketime; Python API/deriver/Hermes use shared-offset time-machine; TLS/OS remain real'})
@@ -435,7 +437,7 @@ def step_if_idle(root, target, *, ids=(), observer='hermes', horizon=None):
         return False
     with paused_apps(root):
         state = snapshot(root, ids, observer)
-        if any(state[key] for key in ('claims', 'eligible', 'embeddings', 'busy_connections')):
+        if any(state[key] for key in BUSY_FIELDS):
             return False
         if ids and set(ids) != {m['id'] for m in state['messages']}:
             return False
@@ -493,7 +495,7 @@ def before_turn(root, at, env, *, question_deadline=None):
         if state['pending'] and state.get('next_eligible_at'):
             due=datetime.fromisoformat(state['next_eligible_at'])+timedelta(milliseconds=10)
             if now < due < target:next_event=due
-        if step_if_idle(root,next_event,horizon=target):
+        if not any(state.get(k) for k in BUSY_FIELDS) and step_if_idle(root,next_event,horizon=target):
             if next_event == target:return python_environment(clock,env)
             continue  # Let actual due work finish before the later question.
         if time.monotonic() >= deadline:
@@ -508,19 +510,20 @@ def stage_turn(root, at, env):
     A current time after the prelude is accepted without rewinding; actual
     native submission/admission guards still enforce the authored checkpoint.
     """
-    clock,_=load(root)
+    clock,config=load(root)
+    lead=config.get('dispatch_condition', {}).get('lead_seconds', 60)
     from pacbench.clock_dispatch import PRELUDE
     target=datetime.fromisoformat(at)
     now=clock.now()
     if (now-target).total_seconds()>START_TOLERANCE_S:
         raise RuntimeError('Provider clock is past the scripted checkpoint; refusing future-time exposure')
-    prelude=target-timedelta(seconds=60)
+    prelude=target-timedelta(seconds=lead)
     # Once inside the startup prelude, do not turn a snapshot of "now" into
     # another five-second scripted deadline. Accounting/lock latency could
     # expire that artificial target while the real question is still ahead.
     child=(before_turn(root,prelude.isoformat(),env,question_deadline=at) if now<prelude else python_environment(clock,env))
     save(root/'provider-clock-startup-condition.json',{'version':PRELUDE,
-        'lead_seconds':60,'startup_timing_guard':'soft-prelude-hard-question-v1','offset_steps_while_hermes_alive':False,
+        'lead_seconds':lead,'startup_timing_guard':'soft-prelude-hard-question-v1','offset_steps_while_hermes_alive':False,
         'question_window_seconds':START_TOLERANCE_S,'startup_hooks':'native; unchanged'})
     return child
 

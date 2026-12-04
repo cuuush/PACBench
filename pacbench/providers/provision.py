@@ -76,6 +76,10 @@ def openrouter_provider_plan(provider: str, root: Path) -> dict:
             'status': 'offline configuration only; transport and native compatibility unverified'}
 
 
+class UnverifiedShutdown(RuntimeError):
+    """The owned process stopped but native writes were not verified."""
+
+
 def stop_arm_model_work(root):
     """Keep independent native shutdown and fallback cleanup observations."""
     import sys
@@ -113,6 +117,8 @@ def stop_arm_model_work(root):
                   or outcome.get('state') == 'cleanup-unverified')
     save(receipt, record)
     if incomplete and prior is None:
+        if outcome.get('process_stopped') and record['fallback_cleanup']['state'] == 'returned':
+            raise UnverifiedShutdown('Run-owned native shutdown incomplete after the process stopped')
         raise RuntimeError('Run-owned native shutdown incomplete; inspect shutdown-observation.json')
     return record
 
@@ -354,7 +360,10 @@ def _start_native_service(arm, provider, simulated_at, checkpoint):
     if provider == 'honcho':
         from provider_adapters.honcho_enrollment import ENVIRONMENT, PROTOCOL
 
-        arm.env[ENVIRONMENT] = PROTOCOL
+        if arm.inference_route == 'openrouter' and not (checkpoint or arm.resume):
+            arm.env['PACBENCH_HONCHO_SOURCE'] = 'document'
+        else:
+            arm.env[ENVIRONMENT] = PROTOCOL
         if simulated_at:
             options['simulated_at'] = simulated_at
         if checkpoint:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
+from contextlib import closing
 import json
 import math
 import os
@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from .budget_ledger import Ledger
 from .openrouter_route import ENDPOINT, MODEL, PROVIDER, with_route
 from .receipt_costs import read_frames
 
@@ -77,7 +78,7 @@ def _price_float(value):
 
 
 class Budget:
-    """Exclusive file lock covers reservation, inference and settlement."""
+    """Reserve before dispatch and settle independently in durable transactions."""
     def __init__(self, path, *, cap, context_tokens, prompt_per_million,
                  completion_per_million, max_completion_tokens, new_run=False):
         self.path = Path(path)
@@ -99,10 +100,9 @@ class Budget:
         self._input_traces = {}
         self._trace_lock = threading.Lock()
         self._dispatch = threading.local()
-        if new_run:
-            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, 'w', encoding='utf-8') as ledger:
-                self._persist_state(ledger, {'version': 1, 'config': self.config, 'calls': []})
+        self._settled = threading.Condition()
+        self._active = {}
+        self.ledger = Ledger(self.path, self.config, new_run=new_run)
 
     @contextlib.contextmanager
     def input_trace(self, project, arm):
@@ -128,7 +128,7 @@ class Budget:
             raise RuntimeError('A durable run-owned reservation is required before inference')
         del self._dispatch.request
 
-    def request(self, project, body, send):
+    def request(self, project, body, send, *, peer_ports=None):
         if body.get('n', 1) not in (None, 1) or body.get('modalities') not in (None, ['text']):
             raise ValueError('unsupported paid feature')
         if any(k in body for k in ('audio', 'prediction', 'service_tier', 'web_search_options', 'max_output_tokens')):
@@ -156,141 +156,137 @@ class Budget:
                 raise ValueError('conflicting provider route')
             request['provider'] = dict(PROVIDER)
         request = with_route(request)
+        # Hermes drops its configured effort on some loopback OpenRouter routes.
+        # Set the declared answer condition on the final driver request.
+        if self._run_owned and project.endswith('-driver'):
+            request.pop('reasoning_effort', None)
+            request['reasoning'] = {'effort': 'low'}
         request['provider']['max_price'] = {'prompt': _price_float(self.config['prompt_per_million']),
                                             'completion': _price_float(self.config['completion_per_million']), 'request': 0}
         if request.get('stream'):
             request['stream_options'] = {**(request.get('stream_options') or {}), 'include_usage': True}
-        created = False
-        if self._run_owned:
-            fd = os.open(self.path, os.O_RDWR)
-        else:
-            try:
-                fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
-                created = True
-            except FileExistsError:
-                fd = os.open(self.path, os.O_RDWR)
-        with os.fdopen(fd, 'r+', encoding='utf-8') as ledger:
-            fcntl.flock(ledger, fcntl.LOCK_EX)
-            raw = ledger.read()
-            if not raw and not created:
-                raise ValueError('empty existing ledger; refusing reset')
-            state = json.loads(raw) if raw else {'version': 1, 'config': self.config, 'calls': []}
-            if created:
-                self._persist_state(ledger, state)
-            if state.get('version') != 1 or state.get('config') != self.config or not isinstance(state.get('calls'), list):
-                raise ValueError('ledger configuration mismatch')
-            if any(row.get('http_status') in (401, 403) for row in state['calls']):
-                raise AuthBlocked('upstream authentication blocked')
-            total = sum((_money(row['accounted']) for row in state['calls']), Decimal(0))
-            if state.get('spending_stop'):
-                raise BudgetRefused(state['spending_stop']['reason'])
-            if total + bound > _money(self.config['cap']):
-                if self._run_owned:
-                    state['spending_stop'] = {'reason': 'budget_refused', 'project': project,
-                                              'accounted_usd': str(total), 'requested_bound_usd': str(bound),
-                                              'observed_at': datetime.now(timezone.utc).isoformat()}
-                    self._persist_state(ledger, state)
-                raise BudgetRefused('budget_refused')
-            row = {'id': str(uuid.uuid4()), 'project': project, 'model': MODEL,
-                   'started': datetime.now(timezone.utc).isoformat(), 'finished': None,
-                   'reserved': str(bound), 'accounted': str(bound), 'state': 'uncertain',
-                   'provider_request': request['provider'], 'completion_bound_tokens': maximum,
-                   'input_tokens': None, 'output_tokens': None, 'http_status': None, 'error_label': None}
-            with self._trace_lock:
-                if project in self._input_traces:
-                    from pacbench.context_isolation import record_proxy
-                    record_proxy(project, {'request': request, 'id': row['id']}, self._input_traces[project])
-            state['calls'].append(row)
-            self._persist_state(ledger, state)
-            try:
-                self._dispatch.request = request
-                status, data = send(request)
-            except Exception:
-                row.update(finished=datetime.now(timezone.utc).isoformat(), error_label='upstream_unavailable')
-                self._persist_state(ledger, state)
-                raise
-            finally:
-                self._dispatch.request = None
-            row.update(finished=datetime.now(timezone.utc).isoformat(), http_status=status,
-                       error_label=None if status == 200 else 'upstream_request_failed')
+        row = {'id': str(uuid.uuid4()), 'project': project, 'model': MODEL,
+               'finished': None, 'reserved': str(bound), 'accounted': str(bound), 'state': 'uncertain',
+               'provider_request': request['provider'], 'completion_bound_tokens': maximum,
+               'input_tokens': None, 'output_tokens': None, 'http_status': None, 'error_label': None}
+        reasoning = request.get('reasoning')
+        effort = request.get('reasoning_effort') or (reasoning.get('effort') if isinstance(reasoning, dict) else None)
+        if isinstance(effort, str) and effort in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh'):
+            row['request_reasoning_effort'] = effort
+        with self._settled:
+            while not self._reserve(row, request, bound, peer_ports):
+                self._settled.wait()
+            self._active[row['id']] = bound
+        stop = None
+        try:
+            self._dispatch.request = request
+            status, data = send(request)
+            row.update(http_status=status, error_label=None if status == 200 else 'upstream_request_failed')
             if status == 402 and self._run_owned:
                 row['error_label'] = 'upstream_payment_required'
-                state['spending_stop'] = {'reason': row['error_label'], 'project': project,
-                                          'request_id': row['id'], 'observed_at': row['finished']}
-                self._persist_state(ledger, state)
+                stop = {'reason': row['error_label'], 'project': project, 'request_id': row['id']}
                 raise BudgetRefused(row['error_label'])
-            if status == 200:
-                frames = read_frames(data)
-                events = frames.events
-                complete = bool(events) and not frames.errors and (
-                    frames.sse and frames.sse_done_observed if request.get('stream') else not frames.sse)
-                row['response_validation'] = response_validation(events, complete)
-                if any(event.get('model') not in (None, MODEL) for event in events):
-                    row['error_label'] = 'model_mismatch'
-                    self._persist_state(ledger, state)
-                    return 502, b'{"error":{"type":"model_mismatch"}}'
-                for event in events:
-                    for key, field in (('id', 'upstream_request_id'), ('model', 'served_model'),
-                                       ('provider', 'served_provider')):
-                        if isinstance(event.get(key), str):
-                            row[field] = event[key][:256]
-                reasons = row['response_validation']['finish_reasons']
-                if reasons:
-                    row['finish_reason'] = reasons[-1]
-                # Financial evidence is independent of answer usability. An incomplete
-                # response retains the full reservation even if a partial usage frame arrived.
-                usage = next((e['usage'] for e in reversed(events) if isinstance(e.get('usage'), dict)), {})
-                if complete:
-                    try:
-                        cost = _money(usage['cost'])
-                        inp, out = usage['prompt_tokens'], usage['completion_tokens']
-                    except (KeyError, ValueError):
-                        pass
-                    else:
-                        if (type(inp) is int and 0 <= inp <= self.config['context_tokens']
-                                and type(out) is int and 0 <= out <= maximum and cost <= bound):
-                            row.update(accounted=str(cost), state='settled', input_tokens=inp, output_tokens=out)
-            self._persist_state(ledger, state)
-            return status, data
+            return self._response(row, request, maximum, bound, status, data)
+        except BaseException:
+            if row['http_status'] is None:
+                row['error_label'] = 'upstream_unavailable'
+            raise
+        finally:
+            self._dispatch.request = None
+            row['finished'] = datetime.now(timezone.utc).isoformat()
+            with self._settled:
+                try:
+                    with self.ledger.write() as db:
+                        total, finished = db.execute('SELECT accounted,finished FROM run').fetchone()
+                        amount = _money(row['accounted'])
+                        updated = db.execute('UPDATE calls SET data=? WHERE id=?', (json.dumps(row), row['id']))
+                        if updated.rowcount != 1:
+                            raise RuntimeError('Missing OpenRouter reservation during settlement')
+                        db.execute('UPDATE run SET accounted=?,finished=?, auth_blocked=auth_blocked OR ?, '
+                                   'stopped=COALESCE(stopped,?)',
+                                   (str(_money(total) - bound + amount), str(_money(finished) + amount),
+                                    row['http_status'] in (401,403),
+                                    json.dumps({**stop, 'observed_at': row['finished']}) if stop else None))
+                finally:
+                    del self._active[row['id']]
+                    self._settled.notify_all()
 
-    def _persist_state(self, ledger, state):
-        _persist(ledger, state)
-        self._last_snapshot = json.loads(json.dumps(state))
+    def _reserve(self, row, request, bound, peer_ports):
+        cap = _money(self.config['cap'])
+        with self.ledger.write() as db:
+            total, stop, denied = db.execute('SELECT accounted,stopped,auth_blocked FROM run').fetchone()
+            total = _money(total)
+            if denied:
+                raise AuthBlocked('upstream authentication blocked')
+            if stop:
+                raise BudgetRefused(json.loads(stop)['reason'])
+            if total + bound <= cap:
+                row['started'] = datetime.now(timezone.utc).isoformat()
+                project = row['project']
+                with self._trace_lock:
+                    if project in self._input_traces:
+                        from pacbench.context_isolation import record_proxy
+                        record_proxy(project, {'request': request, 'id': row['id']}, self._input_traces[project],
+                                     peer_ports=peer_ports)
+                db.execute('INSERT INTO calls VALUES (?,?,?)', (row['id'], project, json.dumps(row)))
+                db.execute('UPDATE run SET accounted=?', (str(total + bound),))
+                return True
+            if self._active and total - sum(self._active.values()) + bound <= cap:
+                return False
+            if self._run_owned:
+                stop = {'reason': 'budget_refused', 'project': row['project'], 'accounted_usd': str(total),
+                        'requested_bound_usd': str(bound), 'observed_at': datetime.now(timezone.utc).isoformat()}
+                db.execute('UPDATE run SET stopped=?', (json.dumps(stop),))
+        raise BudgetRefused('budget_refused')
 
-    def _snapshot_state(self):
-        if not self._run_owned and not self.path.exists():
-            return {'calls': []}
-        with self.path.open('r') as file:
-            try:
-                fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                if not hasattr(self, '_last_snapshot'):
-                    raise RuntimeError('Task ledger is busy and no durable local snapshot is available') from None
-                return self._last_snapshot
-            state = json.load(file)
-            if state.get('config') != self.config:
-                raise ValueError('ledger configuration mismatch')
-            return state
+    def _response(self, row, request, maximum, bound, status, data):
+        if status == 200:
+            frames = read_frames(data)
+            events = frames.events
+            complete = bool(events) and not frames.errors and (
+                frames.sse and frames.sse_done_observed if request.get('stream') else not frames.sse)
+            row['response_validation'] = response_validation(events, complete)
+            if any(event.get('model') not in (None, MODEL) for event in events):
+                row['error_label'] = 'model_mismatch'
+                return 502, b'{"error":{"type":"model_mismatch"}}'
+            for event in events:
+                for key, field in (('id', 'upstream_request_id'), ('model', 'served_model'),
+                                   ('provider', 'served_provider')):
+                    if isinstance(event.get(key), str):
+                        row[field] = event[key][:256]
+            reasons = row['response_validation']['finish_reasons']
+            if reasons:
+                row['finish_reason'] = reasons[-1]
+            # Financial evidence is independent of answer usability. An incomplete
+            # response retains the full reservation even if a partial usage frame arrived.
+            usage = next((e['usage'] for e in reversed(events) if isinstance(e.get('usage'), dict)), {})
+            if usage:
+                from .usage import token_details
+                row['usage_detail'] = token_details(usage)
+            if complete:
+                try:
+                    cost = _money(usage['cost'])
+                    inp, out = usage['prompt_tokens'], usage['completion_tokens']
+                except (KeyError, ValueError):
+                    pass
+                else:
+                    if (type(inp) is int and 0 <= inp <= self.config['context_tokens']
+                            and type(out) is int and 0 <= out <= maximum and cost <= bound):
+                        row.update(accounted=str(cost), state='settled', input_tokens=inp, output_tokens=out)
+        return status, data
 
     def health(self):
-        state = self._snapshot_state()
-        calls = state['calls']
-        used = sum(_money(row['accounted']) for row in calls)
-        stop = state.get('spending_stop')
-        completed = used
-        if self._run_owned and calls and calls[-1]['finished'] is None:
-            # A pending reservation can settle below its bound. Admission waits
-            # for that settlement under the lock before making a terminal decision.
-            completed -= _money(calls[-1]['accounted'])
+        with closing(self.ledger.connect()) as db:
+            used, completed, stop, denied = db.execute('SELECT accounted,finished,stopped,auth_blocked FROM run').fetchone()
         return {'service': 'pacbench-openrouter', 'model': MODEL, 'endpoint': ENDPOINT,
                 'limit_usd': self.config['cap'], 'accounted_usd': float(used),
-                'budget_blocked': bool(stop) or completed >= _money(self.config['cap']),
-                'spending_stop_reason': stop['reason'] if stop else None,
-                'auth_blocked': any(row.get('http_status') in (401, 403) for row in calls)}
+                'budget_blocked': bool(stop) or _money(completed) >= _money(self.config['cap']),
+                'spending_stop_reason': json.loads(stop)['reason'] if stop else None,
+                'auth_blocked': bool(denied)}
 
-    def snapshot(self):
+    def snapshot(self, projects=None):
         rows = []
-        for call in self._snapshot_state()['calls']:
+        for call in self.ledger.rows(projects):
             amount = _money(call['accounted'])
             row = {**call, 'accounted_upper_bound_usd': float(amount)}
             if call['state'] == 'settled':
@@ -298,11 +294,3 @@ class Budget:
                            actual_cost_source='openrouter.usage.cost')
             rows.append(row)
         return rows
-
-
-def _persist(file, state):
-    file.seek(0)
-    file.write(json.dumps(state, separators=(',', ':')))
-    file.truncate()
-    file.flush()
-    os.fsync(file.fileno())

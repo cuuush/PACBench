@@ -272,7 +272,7 @@ def delivery(root, turn, *, before=(), identifiers=None, hook_before=0, hook_ind
             raise ValueError('Missing/ambiguous actual HTTP input witness')
         actor_ids=[];auxiliary_ids=[];continuation_ids=[]
         for row in candidates:
-            if row.get('protocol') not in ('direct-hermes-api-input-v1','direct-hermes-api-input-v2','workflow-driver-input-v1',PROXY_PROTOCOL):
+            if row.get('protocol') not in ('direct-hermes-api-input-v1','direct-hermes-api-input-v2','workflow-driver-input-v1',PROXY_PROTOCOL,CLOCK_PROXY_PROTOCOL):
                 raise ValueError('Unknown HTTP input witness protocol')
             systems=[m.get('content') for m in row['messages'] if m['role']=='system']
             users=[m.get('content') for m in row['messages'] if m['role']=='user']
@@ -307,7 +307,7 @@ def delivery(root, turn, *, before=(), identifiers=None, hook_before=0, hook_ind
                     raise ValueError('Actual system input differs from the native saved prompt or contains benchmark clock instructions')
                 if (getattr(turn,'provider_clock',None) or {}).get('version')=='honcho-wall-clock-v5':
                     gateway=getattr(turn,'hermes_gateway',None) or {}
-                    if (row.get('protocol') not in ('direct-hermes-api-input-v2','workflow-driver-input-v1') or row.get('pid')!=gateway.get('pid') or
+                    if (row.get('protocol') not in ('direct-hermes-api-input-v2','workflow-driver-input-v1',CLOCK_PROXY_PROTOCOL) or row.get('pid')!=gateway.get('pid') or
                         row.get('process_start_ticks')!=gateway.get('start_time') or
                         row.get('clock_role')!='hermes-gateway' or row.get('turn_nonce')!=gateway.get('turn_nonce')):
                         raise ValueError('Actual actor request lacks the verified gateway clock identity')
@@ -338,6 +338,7 @@ TRACE_NAME = 'api-inputs.jsonl'
 
 
 PROXY_PROTOCOL = 'proxy-hermes-api-input-v1'
+CLOCK_PROXY_PROTOCOL = 'proxy-hermes-clock-input-v1'
 
 
 def _input_row(project, receipt, protocol):
@@ -360,8 +361,37 @@ def _append(path, row, *, dir_fd=None):
         stream.write(json.dumps(row, ensure_ascii=False) + '\n')
 
 
-def record_proxy(project, receipt, arm_fd):
-    _append(TRACE_NAME, _input_row(project, receipt, PROXY_PROTOCOL), dir_fd=arm_fd)
+def record_proxy(project, receipt, arm_fd, *, peer_ports=None):
+    row = _input_row(project, receipt, PROXY_PROTOCOL)
+    arm = Path(os.readlink(f'/proc/self/fd/{arm_fd}'))
+    if (arm / 'provider-clock.json').is_file():
+        from .hermes_gateway import _identity
+        home = arm / 'hermes-home'
+        pid = json.loads((home / 'gateway.pid').read_text())['pid']
+        owner = _identity(home, pid)
+        # Bind the incoming TCP connection to this native gateway. A project name
+        # or a client-supplied PID alone cannot establish who used its clock.
+        if not peer_ports:
+            raise ValueError('Missing native driver connection')
+        endpoints = [f'0100007F:{port:04X}' for port in peer_ports]
+        sockets = {f'socket:[{fields[9]}]' for line in Path('/proc/net/tcp').read_text().splitlines()[1:]
+                   if (fields := line.split())[1:3] == endpoints}
+        for descriptor in Path(f'/proc/{pid}/fd').iterdir():
+            try:
+                if os.readlink(descriptor) in sockets:
+                    break
+            except FileNotFoundError:
+                continue
+        else:
+            raise ValueError('Driver connection does not belong to the native gateway')
+        environment = dict(item.split(b'=', 1) for item in Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in item)
+        role = environment.get(b'PACBENCH_PYTHON_CLOCK_ROLE', b'').decode()
+        nonce = environment.get(b'PACBENCH_PYTHON_CLOCK_NONCE', b'').decode()
+        if role != 'hermes-gateway' or not re.fullmatch('[0-9a-f]{32}', nonce) or _identity(home, pid) != owner:
+            raise ValueError('Native gateway lacks the declared clock identity')
+        row.update(protocol=CLOCK_PROXY_PROTOCOL, pid=pid, process_start_ticks=owner['start_time'],
+                   clock_role=role, turn_nonce=nonce)
+    _append(TRACE_NAME, row, dir_fd=arm_fd)
 
 
 def record_input(project, receipt):

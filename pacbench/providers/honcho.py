@@ -6,7 +6,17 @@ import json
 from datetime import datetime
 
 
-def audit_honcho_receipt(batch, result, previous_work=None, previous_rosters=None):
+def verify_document(rows, text, digest, at, session, owner):
+    ids = [r['id'] for r in rows]
+    if (not rows or not all(isinstance(id, str) and id for id in ids) or len(set(ids)) != len(ids)
+            or session != 'source-' + digest[:24] or ''.join(r['content'] for r in rows) != text
+            or any(r['session_id'] != session or r['peer_id'] != owner
+                   or r['metadata'].get('document_sha256') != digest
+                   or r['metadata'].get('collected_at') != at for r in rows)):
+        raise ValueError('Native Honcho file acknowledgments differ from the frozen document')
+
+
+def audit_honcho_receipt(batch, result, previous_work=None, previous_rosters=None, *, document=None):
     """Independently bind native acknowledgments and readiness to frozen sources."""
     if previous_work is None:previous_work={}
     errors=[];seen=[];sessions=set();minimum={}
@@ -37,6 +47,14 @@ def audit_honcho_receipt(batch, result, previous_work=None, previous_rosters=Non
         observer=ack.get('observer',{})
         if observer.get('peer_id')!='hermes' or observer.get('observe_others') is not True:
             errors.append('Honcho configured recall observer did not witness sources')
+        if document is not None:
+            text, at = document
+            try:
+                verify_document(ack['messages'], text, hashlib.sha256(text.encode()).hexdigest(),
+                                at, ack['session_id'], 'user')
+            except (KeyError, ValueError, TypeError):
+                errors.append('Honcho file readback differs from the frozen export')
+            continue
         for actual in ack['messages']:
             metadata=actual.get('metadata',{});source_id=metadata.get('source_id')
             seen.append(source_id);original=expected.get(source_id)
@@ -60,7 +78,11 @@ def audit_honcho_receipt(batch, result, previous_work=None, previous_rosters=Non
                     datetime.fromisoformat(actual['created_at'])!=datetime.fromisoformat(original['written_at']) or
                     any(metadata.get(k)!=v for k,v in original.items() if k!='text')):
                 errors.append('Honcho acknowledged changed source text, speaker, time or metadata')
-    if sorted(seen)!=sorted(expected):errors.append('Honcho acknowledgments omit or duplicate sources')
+    if document is not None:
+        if len(result.get('result', [])) != 1 or result.get('interface') != 'Honcho Session.upload_file':
+            errors.append('Expected one acknowledged Honcho document')
+    elif sorted(seen)!=sorted(expected):
+        errors.append('Honcho acknowledgments omit or duplicate sources')
     changes=result.get('processing_status',[])
     error_scope=result.get('source_error_scope')
     if error_scope not in (None,'submitted-source-sessions-v1'):

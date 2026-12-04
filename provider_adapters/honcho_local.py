@@ -142,6 +142,7 @@ def plan_config(root, model, base, key, *, db_port):
         'LLM_OPENAI_API_KEY':key,'PACBENCH_MEMORY_API_KEY':key,'LLM_OPENAI_BASE_URL':base,
         'COLLECT_METRICS_LOCAL':'true','LOCAL_METRICS_FILE':str(root/'honcho-model-metrics.jsonl'),
         'REASONING_TRACES_FILE':str(root/'honcho-reasoning-traces.jsonl'),
+        'DERIVER_POLLING_STARTUP_JITTER_SECONDS': '0', 'DERIVER_POLLING_SLEEP_MAX_INTERVAL_SECONDS': '2',
         'DERIVER_MODEL_CONFIG':json.dumps(config),'SUMMARY_MODEL_CONFIG':json.dumps(config),
         'DREAM_DEDUCTION_MODEL_CONFIG':json.dumps(config),'DREAM_INDUCTION_MODEL_CONFIG':json.dumps(config),
         'DIALECTIC_LEVELS':json.dumps({level:{'MODEL_CONFIG':config} for level in ('minimal','low','medium','high','max')}),
@@ -391,7 +392,8 @@ print(json.dumps({'native_defaults_verified':deriver_limit is None and deriver_t
              capture_output=True,text=True,check=True,timeout=10).stdout.strip(),
          'endpoint':endpoint,'health':health,'startup':startup,'models':model,
          'embedding':'local Ollama nomic-embed-text','starter_facts':False,
-         'hermes_session_strategy':'per-session',
+         'hermes_session_strategy':'per-session', 'recall_sync':True,
+         'deriver_polling_max_interval_s':2, 'deriver_startup_jitter_s':0,
          'processing':processing,'processing_option':('Unmodified native batching and output defaults'
              if processing['native_defaults_verified'] else
              'Native batching defaults; explicit documented deriver model configuration')})
@@ -405,9 +407,11 @@ print(json.dumps({'native_defaults_verified':deriver_limit is None and deriver_t
                 stop()
             raise
     workspace = checkpoint['workspace'] if checkpoint else 'pacbench-'+identity
+    recall = ({'recallSync': True, 'dialecticDynamic': False, 'dialecticReasoningLevel': 'low',
+               'reasoningLevelCap': 'low'} if env.get('PACBENCH_HONCHO_SOURCE') == 'document' else {})
     save(root/'hermes-home/honcho.json',{'baseUrl':endpoint,'hosts':{'hermes':{
         'enabled':True,'aiPeer':'hermes','peerName':'user','workspace':workspace,
-        'sessionStrategy':'per-session',
+        'sessionStrategy':'per-session', **recall,
         'observationMode':'directional'}}})  # Current native setup default, not the legacy-file migration mode.
     env['PACBENCH_HONCHO_TRACE_FILE']=str(root/'honcho-reasoning-traces.jsonl')
     env.update(HONCHO_BASE_URL=endpoint,HONCHO_API_KEY='',HONCHO_WORKSPACE=workspace)

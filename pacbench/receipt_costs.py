@@ -7,7 +7,7 @@ import json
 import os
 import re
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 
@@ -15,6 +15,12 @@ from pacbench.openrouter_route import MODEL
 
 SOURCES = {'openrouter.usage.cost', 'openrouter.generation.total_cost',
            'openrouter_generation_total_cost'}
+
+
+def now():
+    """Billing and gateway probes use physical UTC even inside a provider clock."""
+    from pacbench.provider_clock import real_time
+    return datetime.fromtimestamp(real_time(), timezone.utc).isoformat()
 
 
 def amount(value):

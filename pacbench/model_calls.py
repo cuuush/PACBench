@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import re
+import threading
+import weakref
 import time
 import urllib.error
 import urllib.request
@@ -100,6 +102,8 @@ class ModelClient:
                  url: str = "http://127.0.0.1:8099/p/pacbench-authoring/v1/chat/completions"):
         self.key = key
         self.model = model
+        self._requests = weakref.WeakValueDictionary()
+        self._requests_lock = threading.Lock()
         self.record_dir = Path(record_dir)
         self.temperature = temperature
         self.cache_dir = Path(cache_dir) if cache_dir else None
@@ -130,9 +134,15 @@ class ModelClient:
         canonical = json.dumps(request_body, sort_keys=True, ensure_ascii=False)
         key = hashlib.sha256(json.dumps({"url": self.url, "body": request_body},
                                         sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        with self._requests_lock:
+            lock = self._requests.setdefault(key, threading.Lock())
+        with lock:
+            return self._complete_once(key, canonical, request_body, protocol)
+
+    def _complete_once(self, key, canonical, request_body, protocol):
         self.record_dir.mkdir(parents=True, exist_ok=True)
         base = self.record_dir / f"{key}.json"
-        prior = [base, *sorted(self.record_dir.glob(f"{key}-*.json"))]
+        prior = [base, *sorted(self.record_dir.glob(f"{key}-*.json"))] if base.exists() else []
         for path in prior:
             if not path.exists():
                 continue

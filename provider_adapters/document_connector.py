@@ -491,6 +491,33 @@ def byterover(source,root,at,processing_at):
             'readiness':'Native curation completed; retrospective review log preserved without approval'}
 
 
+def upload_honcho_document(client, host, config, source, at):
+    """Upload the mixed export as one native file, attributed to the account owner."""
+    from honcho.api_types import SessionPeerConfig
+    from .reme_memos_documents import document
+
+    text, _, digest = document(source)
+    session = client.session('source-' + digest[:24])
+    owner, observer = host['peerName'], host['aiPeer']
+    session.add_peers([(client.peer(owner), SessionPeerConfig(observe_me=config.user_observe_me,
+                        observe_others=config.user_observe_others)),
+                       (client.peer(observer), SessionPeerConfig(observe_me=config.ai_observe_me,
+                        observe_others=config.ai_observe_others))])
+    membership = session.get_peer_configuration(observer)
+    if not membership.observe_others:
+        raise ValueError('Honcho document is outside the recall observer scope')
+    baseline = session.queue_status().model_dump(mode='json')
+    with (source / 'messages.txt').open('rb') as stream:
+        chunks = session.upload_file(file=(source.name + '.txt', stream, 'text/plain'), peer=owner,
+                                     metadata={'document_sha256': digest, 'collected_at': at})
+    rows = [dict(id=m.id, session_id=m.session_id, peer_id=m.peer_id, content=m.content,
+                 metadata=m.metadata, created_at=m.created_at.isoformat()) for m in chunks]
+    from pacbench.providers.honcho import verify_document
+    verify_document(rows, text, digest, at, session.id, owner)
+    return session, {'session_id': session.id, 'observer': {'peer_id': observer, 'observe_others': True},
+                     'processing_baseline': baseline, 'messages': rows}
+
+
 def honcho(source,root,at,processing_at):
     from honcho import Honcho
     from honcho.api_types import SessionPeerConfig
@@ -504,6 +531,22 @@ def honcho(source,root,at,processing_at):
     native_config=HonchoClientConfig.from_global_config()
     observer=host['aiPeer']
     client=Honcho(base_url=cfg['baseUrl'],workspace_id=host['workspace'],environment='local',max_retries=0,timeout=30)
+    if os.environ.get('PACBENCH_HONCHO_SOURCE') == 'document':
+        from .honcho_clock import enabled, wait_for_batch
+        from .honcho_local import queue_errors
+        session, ack = upload_honcho_document(client, host, native_config, source, at)
+        roles = json.loads(os.environ.get('PACBENCH_USAGE_ROLES', '{}'))
+        if enabled(root):
+            receipt = wait_for_batch(root, [ack], roles)
+        else:
+            minimum = {session.id: ack['processing_baseline']['total_work_units'] + len(ack['messages'])}
+            settings = json.loads((root / 'native-processing-settings.json').read_text())
+            statuses, ready, reason, health = wait_honcho_sessions([session], roles, minimum,
+                batch_grace_s=settings['deriver']['REPRESENTATION_BATCH_MAX_AGE_SECONDS'],
+                read_errors=lambda: queue_errors(root))
+            receipt = dict(ready=ready, readiness=reason, result=[ack], processing_status=statuses,
+                           model_health=health, source_error_scope='submitted-source-sessions-v1')
+        return {**receipt, 'interface': 'Honcho Session.upload_file', 'source_layout': 'document'}
     messages=json.loads((source/'messages.json').read_text())
     from provider_adapters.honcho_enrollment import ENVIRONMENT, PROTOCOL, LEGACY_PROTOCOL, source_peer_id, source_plans, verify_before_submission
     membership = None

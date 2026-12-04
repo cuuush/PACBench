@@ -39,6 +39,48 @@ def plan_config(root, model, base, key):
         "TELEMETRY_DISABLED": "1"}
 
 
+def stop_server(process, log, start_offset, *, idle_timeout):
+    """Let native graph writes drain while their tasks are making progress."""
+    with log.open('rb') as stream:
+        stream.seek(start_offset)
+        # Ignore earlier server instances and progress before shutdown.
+        if process.poll() is None:
+            stream.seek(0, os.SEEK_END)
+            process.terminate()  # Uvicorn owns the native workers' shutdown order.
+        finished = f'Finished server process [{process.pid}]'.encode()
+        clean = exited = forced = False
+        deadline = time.monotonic() + idle_timeout
+        partial = b''
+        while True:
+            partial += stream.read()
+            lines = partial.split(b'\n')
+            partial = lines.pop()
+            for line in lines:
+                if b'task completed:' in line.lower():
+                    deadline = time.monotonic() + idle_timeout
+                if b'Application shutdown complete.' in line:
+                    clean = True
+                if clean and finished in line:
+                    exited = True
+            if process.poll() is not None:
+                if stream.tell() < os.fstat(stream.fileno()).st_size:
+                    continue
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)
+                forced = True
+            else:
+                try:
+                    process.wait(timeout=min(1, remaining))
+                except subprocess.TimeoutExpired:
+                    pass
+    complete = clean and exited and not forced and process.returncode in (0, -signal.SIGTERM)
+    return {'pid': process.pid, 'returncode': process.returncode, 'forced_kill': forced,
+            'native_shutdown_complete': complete, 'state': 'complete' if complete else 'cleanup-unverified'}
+
+
 def start(root, env, model, base, key):
     validate_route(base, key)
     root = Path(root).resolve()
@@ -78,18 +120,18 @@ def start(root, env, model, base, key):
     log_path = root / "cognee-native-server.private.log"
     with log_path.open("ab") as log:
         log_path.chmod(0o600)
+        start_offset = log.tell()
         process = subprocess.Popen([str(python), "-m", "uvicorn", "cognee.api.client:app",
             "--host", "127.0.0.1", "--port", str(port)], cwd=root, env=child,
             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
 
+    receipt = None
     def stop():
-        if process.poll() is None:
-            os.killpg(process.pid, signal.SIGTERM)
-            try:
-                process.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=5)
+        nonlocal receipt
+        if receipt is None:
+            receipt = stop_server(process, log_path, start_offset,
+                                  idle_timeout=int(child['COGNEE_IMPROVE_SUBMIT_TIMEOUT']))
+        return receipt
 
     atexit.register(stop)
     deadline = time.monotonic() + 240

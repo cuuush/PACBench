@@ -163,6 +163,7 @@ def provision_home(home: Path, *, provider_plugin_src: Path | None,
         # Full variant and tier slug; `only` excludes fallback providers.
         from .openrouter_route import ENDPOINT
         config['provider_routing'] = {'only': [ENDPOINT]}
+        config['agent']['reasoning_effort'] = 'low'
     _write_yaml(home / "config.yaml", config)
     record["config_written"] = True
     return record
@@ -230,7 +231,7 @@ def turn_env(at: str, home: Path,
 
 def run_turn(prompt: str, *, at: str, home: Path, allowlist: str,
              extra_env: dict | None = None, timeout_s: float = 600.0,
-             session_id: str | None = None, session_started_at: str | None = None) -> TurnResult:
+             session_id: str | None = None, session_started_at: str | None = None, on_answer_ready=None) -> TurnResult:
     """Drive the verbatim question through a verified run-owned native gateway."""
     from .providers import require_live_trials_ready
     require_live_trials_ready()
@@ -281,6 +282,7 @@ def run_turn(prompt: str, *, at: str, home: Path, allowlist: str,
     api_inputs_before=[r['request_id'] for r in api_input_rows(home.parent/'api-inputs.jsonl')]
     started = time.monotonic()
     gateway_witness = None
+    timeout_note = None
     try:
         from .hermes_gateway import turn_gateway
         with turn_gateway(home, ISOLATED_BIN.parent / "python", env, cwd=workspace,
@@ -306,38 +308,27 @@ def run_turn(prompt: str, *, at: str, home: Path, allowlist: str,
                 else:
                     proc=subprocess.run(cmd,capture_output=True,text=True,timeout=remaining,env=env,cwd=str(workspace))
             gateway_witness['real_cli_result_received_at']=datetime.now(timezone.utc).isoformat()
+            if on_answer_ready is not None and proc.returncode == 0:
+                preview = _parse_turn(prompt, at, proc, time.monotonic() - started)
+                if preview.session_id and preview.answer.strip() and (not session_id or session_id == preview.session_id):
+                    preview.hermes_gateway = gateway_witness
+                    preview.provider_clock = clock_record
+                    preview.context_isolation = actual_context(home, preview.session_id, workspace)
+                    _recover_tool_results(preview, home / 'state.db')
+                    capture_prefetch(preview, context_trace, context_before)
+                    capture_clock_context(preview, home, env, api_inputs_before, context_before)
+                    enforce_provider_tools(preview, env)
+                    if not preview.policy_blocks:
+                        on_answer_ready(preview)
     except subprocess.TimeoutExpired as exc:
-        # A timeout is a failed turn, not a missing one (§41: failures are
-        # required artifacts). Synthesize the same diagnostic TurnResult a
-        # nonzero exit would carry so no error path is record-less (P1: kill
-        # error-only turns). Partial child output rides along when present.
-        latency = time.monotonic() - started
-        note = (f"Hermes turn timed out after {timeout_s}s "
-                f"(cmd: {' '.join(str(c) for c in cmd)})")
+        timeout_note = f"Hermes turn timed out after {timeout_s}s (cmd: {' '.join(map(str, cmd))})"
         def decode(value):
             return value.decode(errors="replace") if isinstance(value, bytes) else value or ""
-        part_out, part_err = decode(exc.stdout), decode(exc.stderr)
-        partial = subprocess.CompletedProcess(cmd, -1, part_out, note + "\n" + part_err)
-        result = _parse_turn(prompt, at, partial, latency)
+        proc = subprocess.CompletedProcess(cmd, -1, decode(exc.stdout), timeout_note + "\n" + decode(exc.stderr))
+    result = _parse_turn(prompt, at, proc, time.monotonic() - started)
+    if timeout_note:
         result.timed_out = True
-        result.wall_deadline_s = timeout_s
-        result.session_started_at = session_started_at
-        result.provider_clock = clock_record
-        result.hermes_gateway = gateway_witness
-        from pacbench.workflows.recording import measure_turn as measure
-        result.lifecycle_timing=measure(result)
-        result.stderr_tail = note
-        result.context_isolation = actual_context(home, result.session_id, workspace, capture=True)
-        capture_clock_adoption(result,home,workspace,clock_adoptions_before)
-        _recover_tool_results(result, home / "state.db")
-        capture_prefetch(result, context_trace, context_before)
-        capture_clock_context(result,home,env,api_inputs_before,context_before)
-        capture_prefetch_provenance(result,env)
-        capture_provider_traces(result, env, provider_before)
-        enforce_provider_tools(result, env)
-        return result
-    latency = time.monotonic() - started
-    result = _parse_turn(prompt, at, proc, latency)
+        result.stderr_tail = timeout_note
     result.wall_deadline_s = timeout_s
     result.session_started_at = session_started_at
     result.context_isolation = actual_context(home, result.session_id, workspace, capture=True)
@@ -346,7 +337,7 @@ def run_turn(prompt: str, *, at: str, home: Path, allowlist: str,
     from pacbench.workflows.recording import measure_turn as measure
     result.lifecycle_timing=measure(result)
     capture_clock_adoption(result,home,workspace,clock_adoptions_before)
-    if result.context_isolation['state'] != 'pass':
+    if not result.timed_out and result.context_isolation['state'] != 'pass':
         result.policy_blocks += 1
     _recover_tool_results(result, home / "state.db")
     capture_prefetch(result, context_trace, context_before)
@@ -418,14 +409,21 @@ def capture_prefetch(turn: TurnResult, path: Path, before: bytes) -> None:
 
 
 
-def provider_trace_snapshot(env: dict) -> dict:
+def task_file_snapshot(env: dict) -> dict:
     root = env.get('PACBENCH_PROVIDER_TRACE_ROOT')
     records={str(p):p.read_bytes() for p in Path(root).glob('projects/*/task-history/**/tsk-*.json')} if root else {}
     honcho=env.get('PACBENCH_HONCHO_TRACE_FILE')
-    if honcho and Path(honcho).exists():records[honcho]=Path(honcho).read_bytes()
-    if env.get('HINDSIGHT_MODE')=='local_external':
+    if honcho:
+        from pacbench.workflows.native import trace_position
+        records[honcho] = trace_position(Path(honcho))
+    return records
+
+
+def provider_trace_snapshot(env: dict) -> dict:
+    records = task_file_snapshot(env)
+    if env.get('HINDSIGHT_MODE') == 'local_external':
         from pacbench.providers.hindsight_evidence import KEY, snapshot
-        records[KEY]=snapshot(env)
+        records[KEY] = snapshot(env)
     return records
 
 
@@ -448,39 +446,34 @@ def honcho_tool_trace(data, turn):
 
 def capture_provider_traces(turn: TurnResult, env: dict, before: dict) -> None:
     """Observe native provider task journals, including prefetch, without changing tools."""
-    for filename, content in provider_trace_snapshot(env).items():
+    if env.get('HINDSIGHT_MODE') == 'local_external':
         from pacbench.providers.hindsight_evidence import KEY, capture
-        if filename==KEY:
-            turn.provider_traces.extend(capture(env,before.get(KEY,{}),turn))
-            continue
+        turn.provider_traces.extend(capture(env, before.get(KEY, {}), turn))
+    for filename, content in task_file_snapshot(env).items():
         if before.get(filename) == content:
             continue
         try:
-            text = content.decode()
-            for key in ('OPENAI_API_KEY', 'OPENAI_COMPATIBLE_API_KEY', 'SUPERMEMORY_API_KEY'):
-                token = env.get(key)
-                if token: text = text.replace(token, '<redacted>')
-            if filename==env.get('PACBENCH_HONCHO_TRACE_FILE'):
-                prior=before.get(filename,b'')
-                if not content.startswith(prior):raise ValueError('Native journal rotated during turn')
-                fresh=content[len(prior):].decode()
-                for key in ('OPENAI_API_KEY','OPENAI_COMPATIBLE_API_KEY','SUPERMEMORY_API_KEY'):
-                    if env.get(key):fresh=fresh.replace(env[key],'<redacted>')
-                for line in fresh.splitlines():
-                    trace=honcho_tool_trace(json.loads(line),turn)
-                    if trace:turn.provider_traces.append(trace)
+            def redacted(text):
+                for key in ('OPENAI_API_KEY', 'OPENAI_COMPATIBLE_API_KEY', 'SUPERMEMORY_API_KEY'):
+                    if env.get(key):
+                        text = text.replace(env[key], '<redacted>')
+                return text
+
+            if filename == env.get('PACBENCH_HONCHO_TRACE_FILE'):
+                from pacbench.workflows.native import appended_rows
+                for row in appended_rows(Path(filename), before.get(filename)):
+                    trace = honcho_tool_trace(row, turn)
+                    if trace:
+                        turn.provider_traces.append(json.loads(redacted(json.dumps(trace, ensure_ascii=False))))
                 continue
-            record = json.loads(text)
+            record = json.loads(redacted(content.decode()))
             trace = {'file': filename, 'record': record}
             project = next((p for p in Path(filename).parents if p.parent.name == 'projects'), None)
             if project and record.get('type') == 'query':
                 query_records = []
                 for p in (project / 'query-log').glob('qry-*.json'):
                     query_text = p.read_text()
-                    for key in ('OPENAI_API_KEY', 'OPENAI_COMPATIBLE_API_KEY', 'SUPERMEMORY_API_KEY'):
-                        token = env.get(key)
-                        if token: query_text = query_text.replace(token, '<redacted>')
-                    data = json.loads(query_text)
+                    data = json.loads(redacted(query_text))
                     if data.get('taskId') == record.get('taskId'):
                         query_records.append(data)
                 trace['query_records'] = query_records

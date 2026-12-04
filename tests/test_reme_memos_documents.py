@@ -14,8 +14,8 @@ class NativeDocumentTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.source = Path(self.temp.name)
-        self.text = "[2026-10-05T18:00:00-04:00] Maya\nPizza Friday at noon?\n"
-        (self.source / "messages.txt").write_text(self.text)
+        self.text = "[2026-10-05T18:00:00-04:00] Maya\nPizza Friday?\r\nNoon at the café.\rSee you there.\n"
+        (self.source / "messages.txt").write_bytes(self.text.encode("utf-8"))
         self.manifest = {"at": "2026-10-05T20:00:00-04:00", "source_ids": ["opaque-1"],
                          "document_sha256": hashlib.sha256(self.text.encode()).hexdigest()}
         (self.source / "source.json").write_text(json.dumps(self.manifest))

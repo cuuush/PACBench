@@ -48,15 +48,15 @@ REFACTORED_READER = {
     'pacbench.workflows.runner': 'e55f165b2ddfb0afa550c271e943eba522098cecd66bf391d331b1e8d16faa79',
     'pacbench.workflows.progress': 'd8485d3cd2f089b9d6332c82d6b19fea32694b5e35d81966ef2383cf078cde96',
     'pacbench.workflows.source_plan': '6d57f056819f56b04e65ca393250bef1dd71b1c9e77bf97db9b5b288485fdcd9',
-    'pacbench.providers.memcal.source': '8e3d81ca7764976a5858862c0901673f26e8ec532702e02d82361be12e7f0751',
     'pacbench.providers.honcho_evidence': '2deb5dfba7a161c5846936bf05a78f5cee17ba8112ca8741ba9c36ebfbaf5f00',
     'pacbench.corpus.r2': '549c23b3bb37948bb0759d7d105863d1d8bdfeb6a50c03ccb9c4be40996a8a2c',
     'pacbench.evidence_store': 'e55ad42bf7dcdc6b73a81088fe759886b87288c75563d7411904bcaff3ae379b',
 }
-# Only the Maildir archive audit differs between these two reviewed module sets.
-MAILDIR_READER = {
-    **REFACTORED_READER,
-    'pacbench.providers.memcal.source': '8bd25f58e7b23773b3edbc7c98784bb5aaed55c70edd0344a612571fa4a3f365',
+# The retained export is identical across these versions of the native mailbox audit.
+MEMCAL_READER_HASHES = {
+    '8e3d81ca7764976a5858862c0901673f26e8ec532702e02d82361be12e7f0751',
+    '8bd25f58e7b23773b3edbc7c98784bb5aaed55c70edd0344a612571fa4a3f365',
+    'dc179e8e90f8228352ea976ec229ef2c66428a2e11ace368afa037a93c3a42cd',
 }
 
 
@@ -67,8 +67,9 @@ def reviewed_reader():
         reviewed = hashes in REVIEWED_READER_PAIRS
     else:
         from pacbench.judging import overlays as reader
-        hashes = {name: file_sha(Path(import_module(name).__file__)) for name in REFACTORED_READER}
-        reviewed = hashes in (REFACTORED_READER, MAILDIR_READER)
+        source = Path(import_module('pacbench.providers.memcal.source').__file__)
+        reviewed = file_sha(source) in MEMCAL_READER_HASHES and all(
+            file_sha(Path(import_module(name).__file__)) == digest for name, digest in REFACTORED_READER.items())
     if not reviewed:
         raise ValueError('retained reader differs from reviewed implementation')
     return reader

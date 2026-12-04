@@ -23,11 +23,12 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def document(source: Path) -> tuple[str, dict, str]:
-    text = (source / "messages.txt").read_text(encoding="utf-8")
+    raw = (source / "messages.txt").read_bytes()
     manifest = json.loads((source / "source.json").read_text())
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(raw).hexdigest()
     if digest != manifest["document_sha256"]:
         raise ValueError("Source document differs from frozen manifest")
+    text = raw.decode("utf-8")
     if not text.strip() or not manifest.get("source_ids"):
         raise ValueError("Empty source document")
     stamp = datetime.fromisoformat(manifest["at"])

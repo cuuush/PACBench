@@ -386,44 +386,31 @@ def renew_empty_workspace(root, history):
 
 
 def ready_prefix(output, report, messages):
-    from pacbench.workflows.source_plan import daily_batches, document_text
+    from pacbench.document_audit import audit_sources
+
     root=output/'repeat-1/openviking'
     if list((root/'turns').glob('*/turn.json')) or (root/'recall.json').exists():
         raise ValueError('Ingestion resume cannot replay or replace existing answers')
     if (root/'evaluation.json').exists() and any(
             c.get('verdict') is not None for c in read_evaluation(root/'evaluation.json').get('checks',[])):
         raise ValueError('Ingestion resume cannot replace existing grades')
-    expected=daily_batches(messages,report['process_timezone'])
-    schedule=report['ingestion_schedule']
-    if [d for d,_ in expected]!=[r['id'] for r in schedule]:
-        raise ValueError('Resume source schedule differs from frozen corpus')
+    errors, releases = audit_sources(output, messages, report)
+    if errors:
+        raise ValueError('Resume source delivery changed: ' + errors[0])
     completed=[];missing=False
-    for row,(_,batch) in zip(schedule,expected):
-        source=output/'sources'/row['id']
-        meta=read(source/'source.json')
-        text=document_text(batch,row['at'],version=report['ingestion_version'])
-        sha=hashlib.sha256(text.encode()).hexdigest()
-        if (read(source/'messages.json')!=batch or (source/'messages.txt').read_text()!=text or
-                row['source_ids']!=[m['source_id'] for m in batch] or meta['source_ids']!=row['source_ids'] or
-                meta['at']!=row['at'] or
-                meta['document_sha256']!=sha or
-                hashlib.sha256((source/'source.json').read_bytes()).hexdigest()!=row['source_manifest_sha256']):
-            raise ValueError('Resume source delivery changed')
-        for name,expected_sha in meta.get('fixture_hashes',{}).items():
-            if Path(name).name!=name or hashlib.sha256((source/name).read_bytes()).hexdigest()!=expected_sha:
-                raise ValueError('Resume native source fixture changed')
-        path=root/row['file']
+    for day, at, _, ids, _, manifest in releases:
+        path=root/'ingestion'/f'{day}.json'
         if not path.exists():missing=True;continue
         record=read(path)
         if (missing or record.get('ready') is not True or record.get('state')!='ready' or
-                record.get('provider')!='openviking' or record.get('source_ids')!=row['source_ids'] or
-                record.get('document_sha256')!=sha or record.get('at')!=row['at']):
+                record.get('provider')!='openviking' or record.get('source_ids')!=ids or
+                record.get('document_sha256')!=manifest['document_sha256'] or record.get('at')!=at):
             raise ValueError('Only a contiguous, successful import prefix can be resumed')
         native=record.get('result',{}).get('result',{}).get('result',{})
-        if (native.get('root_uri')!='viking://resources/'+row['id'] or
+        if (native.get('root_uri')!='viking://resources/'+day or
                 audit_openviking_receipt(record.get('result',{}))):
             raise ValueError('Missing healthy native persisted resource receipt')
-        completed.append((row['id'],native['root_uri']))
+        completed.append((day,native['root_uri']))
     if not completed:raise ValueError('No successful imports to resume')
     return completed
 
@@ -451,7 +438,7 @@ def resume(output, *, max_messages=4500, question_dir=None):
     from pacbench.usage import snapshot
     from pacbench.workflows.delivery import record_recall_isolation
     from pacbench.workflows.native_run import read_prepared, run_checks
-    from pacbench.workflows.source_plan import ready_sources
+    from pacbench.workflows.source_plan import VERSION, validate_evaluation_clocks
     output=output.resolve();report=read(output/'summary.json')
     from pacbench.judging.grade import (
         DIAGNOSTIC_VERSIONS,
@@ -492,13 +479,12 @@ def resume(output, *, max_messages=4500, question_dir=None):
     if (Path(cfg['storage']['workspace']).resolve()!=root/'openviking-data' or
             not (root/'openviking-data').is_dir() or cfg['vlm'].get('max_tokens') is not None):
         raise ValueError('Resume requires the original native store and processing defaults')
-    health=require_live_cost_boundary();driver=load_driver()
-    if cfg['vlm']['model']!=driver.model_id:raise ValueError('Resume model changed')
     plan,checks=load_evaluations(output,messages,resolved)
     if plan['plan_hash']!=report['evaluation_plan_hash']:raise ValueError('Resume questions changed')
-    if any(ready_sources(report['ingestion_schedule'],'openviking',row['at'],report['process_timezone'])
-           !=report['ingestion_schedule'] for row,_,_ in checks):
-        raise ValueError('Ingestion resume currently requires final-only questions')
+    validate_evaluation_clocks(report['ingestion_schedule'], ['openviking'], [row['at'] for row, _, _ in checks],
+                               report['process_timezone'], version=report.get('ingestion_version', VERSION))
+    health=require_live_cost_boundary();driver=load_driver()
+    if cfg['vlm']['model']!=driver.model_id:raise ValueError('Resume model changed')
     history=root/'resumes'/str(1+len(list((root/'resumes').glob('*'))))
     history.mkdir(parents=True)
     for name in ('summary.json','native-audit.json'):

@@ -154,18 +154,29 @@ raise SystemExit(main(sys.argv[2:]))
 '''
 
 
-def remove_duplicate_stdout(record):
-    """Store a parsed native JSON acknowledgment once, preserving other output."""
+def collect_worker_result(record):
+    """Keep the worker's final JSON object and leave its other output intact."""
     # JSON strings may legally contain U+2028/U+2029; only LF frames CLI output.
-    lines=(record.get('stdout') or '').split('\n')
-    last=next((i for i in range(len(lines)-1,-1,-1) if lines[i].strip()),None)
-    if last is None or not isinstance(record.get('result'),dict):return False
-    try:same=json.loads(lines[last])==record['result']
-    except (ValueError,TypeError):return False
-    if not same:return False
-    record['stdout']='\n'.join(lines[:last]+lines[last+1:])
-    record['stdout_json_in']='result'
+    lines = (record.get('stdout') or '').split('\n')
+    last = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), None)
+    if last is None:
+        return False
+    try:
+        result = json.loads(lines[last])
+    except ValueError:
+        return False
+    if not isinstance(result, dict) or ('result' in record and result != record['result']):
+        return False
+    record.setdefault('result', result)
+    del lines[last]
+    record['stdout'] = '\n'.join(lines)
+    record['stdout_json_in'] = 'result'
     return True
+
+
+def remove_duplicate_stdout(record):
+    """Compact an existing receipt only when its saved result matches stdout."""
+    return isinstance(record.get('result'), dict) and collect_worker_result(record)
 
 
 def document_releases(releases, question_times, timezone):
@@ -248,19 +259,13 @@ def ingest_day(provider, source, root, env, at, timezone, *, timeout_s=None):
     """Provider-owned ingestion/processing in an isolated process, no Hermes turn."""
     from pacbench.process_cleanup import OperatorStop, check_stop
     check_stop(env.get('PACBENCH_STOP_FILE'))
-    # Honcho's asynchronous deriver needs a longer bounded batch barrier.
     if timeout_s is None:
-        timeout_s=PROCESSING_TIMEOUT_S  # One nightly batch may contain several real conversations.
-        if provider=='cognee':
-            timeout_s=1830  # Cognify and native automatic improve must both finish.
-        if provider=='hindsight':
-            # Retain plus native consolidation can outlast the generic batch
-            # watchdog during upstream retries. Completion remains mandatory;
-            # give the connector time to save its terminal readiness evidence.
-            timeout_s=HINDSIGHT_PROCESSING_TIMEOUT_S+30
-        if provider=='honcho':
-            defaults=json.loads((root/'native-processing-settings.json').read_text())
-            timeout_s=1020+defaults['deriver']['REPRESENTATION_BATCH_MAX_AGE_SECONDS']
+        if provider == 'honcho':
+            settings = json.loads((root/'native-processing-settings.json').read_bytes())
+            timeout_s = 1020 + settings['deriver']['REPRESENTATION_BATCH_MAX_AGE_SECONDS']
+        else:
+            # Allow Cognee's auto-improve run and Hindsight's final consolidation receipt.
+            timeout_s = {'cognee':1830, 'hindsight':HINDSIGHT_PROCESSING_TIMEOUT_S + 30}.get(provider, PROCESSING_TIMEOUT_S)
     native_at=source_plan.processing_at(at,provider,timezone)
     child_env=harness.turn_env(native_at,root/'hermes-home','',env)
     if provider == 'hindsight':
@@ -269,13 +274,17 @@ def ingest_day(provider, source, root, env, at, timezone, *, timeout_s=None):
     roles=json.loads(env['PACBENCH_USAGE_ROLES'])
     before=activity_snapshot(roles)
     started=time.monotonic()
+    manifest = json.loads((source/'source.json').read_bytes())
     record={'version':source_plan.VERSION,'provider':provider,'at':at,'processing_at':native_at,
             'processing_timeout_s':timeout_s,
-            'document_sha256':hashlib.sha256((source/'messages.txt').read_bytes()).hexdigest(),
-            'source_ids':json.loads((source/'source.json').read_text())['source_ids'],
+            'document_sha256':file_sha(source/'messages.txt'),
+            'source_ids':manifest['source_ids'],
             'delivery':('native-sources' if provider=='memcal' else 'native-messages' if provider=='honcho' and env.get('PACBENCH_HONCHO_SOURCE') != 'document' else 'document'),
             'hermes_ingestion_turns':0,'state':'failed','ready':False}
     try:
+        if record['document_sha256'] != manifest['document_sha256']:
+            record['reason'] = 'Source document differs from frozen manifest'
+            return record
         if provider == 'honcho':
             from provider_adapters.honcho_enrollment import ENVIRONMENT, PROTOCOL
             if env.get(ENVIRONMENT):
@@ -286,7 +295,7 @@ def ingest_day(provider, source, root, env, at, timezone, *, timeout_s=None):
                 enrollment = subprocess.run([str(harness.ISOLATED_BIN.parent/'python'),
                     '-m','provider_adapters.honcho_enrollment',str(source),str(root)],
                     cwd=harness.REPO,env=child_env,capture_output=True,text=True,timeout=180)
-                result=json.loads(enrollment.stdout.rstrip('\r\n').rsplit('\n',1)[-1])
+                result=json.loads(enrollment.stdout.rstrip().rsplit('\n',1)[-1])
                 record['membership_protocol']=PROTOCOL
                 record['enrollment']=result
                 if enrollment.returncode == 75 and result.get('operator_stop') is True:
@@ -302,16 +311,11 @@ def ingest_day(provider, source, root, env, at, timezone, *, timeout_s=None):
                             str(harness.REPO),provider,str(source),str(root),at,native_at],
                            cwd=harness.ISOLATED_TREE,env=child_env,capture_output=True,text=True,timeout=timeout_s)
         record.update(returncode=proc.returncode,stdout=proc.stdout,stderr=proc.stderr)
-        if proc.stdout.strip():
-            try:
-                result=json.loads(proc.stdout.rstrip('\r\n').rsplit('\n',1)[-1])
-            except (ValueError,IndexError):
-                result=None
-            if proc.returncode == 75 and isinstance(result, dict) and result.get('operator_stop') is True:
+        if collect_worker_result(record):
+            result=record['result']
+            if proc.returncode == 75 and result.get('operator_stop') is True:
                 raise OperatorStop('operator stop requested before native ingestion')
-            if isinstance(result,dict):
-                record.update(result=result,ready=proc.returncode==0 and result.get('ready') is True)
-                remove_duplicate_stdout(record)
+            record['ready']=proc.returncode==0 and result.get('ready') is True
             record['state']='ready' if record['ready'] else 'failed'
     except subprocess.TimeoutExpired as exc:
         record.update(reason='Native ingestion/processing deadline exceeded',stdout=(exc.stdout or b'').decode() if isinstance(exc.stdout,bytes) else exc.stdout,
@@ -327,9 +331,7 @@ def ingest_day(provider, source, root, env, at, timezone, *, timeout_s=None):
         if provider=='honcho':
             journal=root/'ingestion-delivery'/source.name/'index.json'
             if journal.exists():
-                raw=journal.read_bytes()
-                record['delivery_journal']={'path':str(journal.relative_to(root)),
-                                          'sha256':hashlib.sha256(raw).hexdigest()}
+                record['delivery_journal']={'path':str(journal.relative_to(root)),'sha256':file_sha(journal)}
                 from provider_adapters.document_connector import verify_honcho_delivery
                 try:verify_honcho_delivery(journal,complete=record['ready'])
                 except (ValueError,OSError,KeyError,TypeError):

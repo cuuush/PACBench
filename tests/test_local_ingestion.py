@@ -17,7 +17,8 @@ def test_hindsight_checks_document_receipt_before_waiting_for_consolidation(tmp_
     from provider_adapters import document_connector as connector
     source = tmp_path / 'day'
     source.mkdir()
-    (source / 'messages.txt').write_text('One mixed transcript')
+    text = 'One mixed transcript\r\nFriday dinner\rAt 7.'
+    (source / 'messages.txt').write_bytes(text.encode())
     (source / 'messages.json').write_text('[{"written_at":"2026-10-10T10:00:00-04:00"}]')
     home = tmp_path / 'hermes-home/hindsight'
     home.mkdir(parents=True)
@@ -43,7 +44,7 @@ def test_hindsight_checks_document_receipt_before_waiting_for_consolidation(tmp_
     if stopped:
         assert receipt['processing_status'] == [listing] and receipt['reason'] == 'provider failure'
     assert operations.call_count == (0 if change else 1)
-    assert provider._get_client().aretain.call_args.kwargs['content'] == 'One mixed transcript'
+    assert provider._get_client().aretain.call_args.kwargs['content'] == text
     provider.shutdown.assert_called_once()
 
 
@@ -191,7 +192,8 @@ def test_cleanup_preserves_the_operator_running_inside_the_trial_directory(tmp_p
 @pytest.mark.parametrize('dreaming_field',['dreaming_status','dreamingStatus',None])
 def test_supermemory_ingestion_waits_for_memory_and_uses_native_namespace(tmp_path,monkeypatch,dreaming_field):
     from provider_adapters.document_connector import supermemory
-    source=tmp_path/'day';source.mkdir();(source/'messages.txt').write_text('Raw daily text\n')
+    text = 'Raw daily text\r\nA second line\rEnd\n'
+    source=tmp_path/'day';source.mkdir();(source/'messages.txt').write_bytes(text.encode())
     home=tmp_path/'arm/hermes-home';home.mkdir(parents=True)
     (home.parent/'document-ingestion-config.json').write_text(json.dumps({'dreaming':'instant'}))
     resolve=Mock(return_value='native_canonical_tag')
@@ -217,7 +219,7 @@ def test_supermemory_ingestion_waits_for_memory_and_uses_native_namespace(tmp_pa
     resolve.assert_called_once_with('raw-tag','default')
     assert add.call_args.args==('native_canonical_tag',)
     assert add.call_args.kwargs['id']=='day' and add.call_args.kwargs['date']=='now'
-    assert add.call_args.kwargs['content']=='Raw daily text\n'
+    assert add.call_args.kwargs['content']==text
     assert add.call_args.kwargs['dreaming']=='instant'
     assert result['delivery_options']=={'dreaming':'instant'}
     assert result['container_tag']=='native_canonical_tag'

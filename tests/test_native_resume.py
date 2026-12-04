@@ -13,18 +13,22 @@ from pacbench.providers.openviking import ready_prefix
 from tests.test_document_ingestion import message
 
 
-def checkpoint(tmp_path):
-    rows=[message('first'),{**message('second',stamp='2026-09-11T18:00:00-04:00'),
+def checkpoint(tmp_path, *, grouped=False):
+    rows=[{**message('first'), 'text':'Friday plans\r\nPizza at noon.'},{**message('second',stamp='2026-09-11T18:00:00-04:00'),
           'collected_at':'2026-09-11T23:00:00-04:00'}]
-    schedule=prepare_sources(tmp_path,rows,'America/New_York')
+    cutoff = '2026-09-12T10:00:00-04:00'
+    schedule=prepare_sources(tmp_path,rows,'America/New_York', question_times=[cutoff] if grouped else None)
     root=tmp_path/'repeat-1/openviking';row=schedule[0]
     meta=json.loads((tmp_path/'sources'/row['id']/'source.json').read_text())
     save(root/row['file'],{'provider':'openviking','ready':True,'state':'ready',
         'source_ids':row['source_ids'],'at':row['at'],'document_sha256':meta['document_sha256'],
         'result':{'result':{'result':{'status':'success','root_uri':'viking://resources/'+row['id'],
                                    'queue_status':{'Semantic':{'errors':[]}}}}}})
-    return rows,root,{'ingestion_schedule':schedule,'ingestion_version':VERSION,
-                     'process_timezone':'America/New_York'}
+    report={'ingestion_schedule':schedule,'ingestion_version':VERSION,'process_timezone':'America/New_York'}
+    if grouped:
+        save(tmp_path/'resolved-spec.json', {'question_at':cutoff})
+        report['source_layout']='checkpoint-documents-v1'
+    return rows,root,report
 
 
 def test_resume_keeps_only_successful_prefix_and_rejects_changed_source(tmp_path):
@@ -32,6 +36,16 @@ def test_resume_keeps_only_successful_prefix_and_rejects_changed_source(tmp_path
     assert ready_prefix(tmp_path,report,rows)==[('2026-09-10','viking://resources/2026-09-10')]
     (tmp_path/'sources/2026-09-10/messages.txt').write_text('Changed source')
     with pytest.raises(ValueError,match='source delivery changed'):ready_prefix(tmp_path,report,rows)
+
+
+def test_resume_accepts_one_verified_document_covering_multiple_days(tmp_path):
+    messages, _, report = checkpoint(tmp_path, grouped=True)
+    day = '2026-09-11'
+    assert ready_prefix(tmp_path, report, messages) == [(day, 'viking://resources/'+day)]
+    source = tmp_path/'sources'/day/'messages.txt'
+    source.write_bytes(source.read_bytes().replace(b'\r\n', b'\n'))
+    with pytest.raises(ValueError, match='source delivery changed'):
+        ready_prefix(tmp_path, report, messages)
 
 
 @pytest.mark.parametrize('damage',['failed-import','gap','native-error','prior-answer','prior-grade'])

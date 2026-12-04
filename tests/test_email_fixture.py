@@ -268,7 +268,11 @@ def test_native_memcal_imap_reader_and_contacts_resolve_two_accounts(tmp_path):
     python=Path(__file__).resolve().parents[1]/'vendor/venv-hermes-isolated/bin/python'
     if not repo.exists() or not python.exists():
         pytest.skip('Optional sibling Memcal checkout/runtime not installed')
-    rows=exchange();schedule=prepare_sources(tmp_path,rows,'America/New_York')
+    rows=exchange()
+    rows[0]['text'] += '\r\nSaturday at 7.\rBring a coat.'
+    schedule=prepare_sources(tmp_path,rows,'America/New_York')
+    from pacbench.document_audit import audit_sources
+    assert audit_sources(tmp_path, rows, {'ingestion_schedule':schedule, 'process_timezone':'America/New_York'})[0] == []
     source=tmp_path/'sources'/schedule[0]['id']
     system_home=tmp_path/'system-home'
     target=system_home/'Library/Application Support/AddressBook/Sources/test/AddressBook-v22.abcddb'
@@ -285,9 +289,12 @@ cfg.ensure_dirs()
 conn=db.open_db(cfg.db_path)
 db.set_today('2026-10-06')
 identity.import_contacts(conn)
+with proton.Bridge(cfg) as bridge:
+    assert bridge.select('INBOX')[0]
+    incoming = proton.extract_text(bridge.message(1))
 first=proton.ingest(conn,cfg)
 again=proton.ingest(conn,cfg)
-print(json.dumps({'read':first.read,'error':first.error,'replay_read':again.read,
+print(json.dumps({'read':first.read,'error':first.error,'replay_read':again.read,'incoming':incoming,
     'rows':[dict(r) for r in conn.execute('SELECT person,from_me,text,thread FROM archive')],
     'identities':[identity.resolve(conn,a) for a in json.loads(os.environ['TEST_ADDRESSES'])]}))
 conn.close()
@@ -300,6 +307,7 @@ conn.close()
         proc=subprocess.run([str(python),'-c',script],env=env,cwd=tmp_path,capture_output=True,text=True,timeout=30)
         assert proc.returncode==0,proc.stderr
         result=json.loads(proc.stdout)
+        assert result['incoming']==rows[0]['text']
         assert result['error'] is None and result['read']==2 and result['replay_read']==0
         assert result['identities']==['Ben','Ben']
         assert len(result['rows'])==2 and len({r['thread'] for r in result['rows']})==1

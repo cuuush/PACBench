@@ -357,10 +357,18 @@ def test_failed_native_processing_keeps_structured_evidence(tmp_path,monkeypatch
     schedule=prepare_sources(tmp_path,[message('one')],'America/New_York')
     source=tmp_path/'sources'/schedule[0]['id']
     failure={'ready':False,'processing':{'errors':['native extraction failed']}}
+    ack=json.dumps(failure)
+    loads=json.loads
+    acknowledgments=[]
+    def counted_loads(value, *args, **kwargs):
+        if value == ack:
+            acknowledgments.append(value)
+        return loads(value, *args, **kwargs)
+    monkeypatch.setattr(module.json,'loads',counted_loads)
     def failed_import(command, **kwargs):
         if provider == 'hindsight':
             assert kwargs['env']['HINDSIGHT_TIMEOUT'] == str(module.HINDSIGHT_PROCESSING_TIMEOUT_S)
-        return subprocess.CompletedProcess(command,1,json.dumps(failure)+'\n','failure diagnostic')
+        return subprocess.CompletedProcess(command,1,'native progress\n'+ack+'\n \t\n','failure diagnostic')
     monkeypatch.delenv('HINDSIGHT_TIMEOUT', raising=False)
     monkeypatch.setattr(module.subprocess,'run',failed_import)
     monkeypatch.setattr(module,'activity_snapshot',lambda roles, previous=None:{'state':'captured','at':'now','calls':[]})
@@ -368,8 +376,22 @@ def test_failed_native_processing_keeps_structured_evidence(tmp_path,monkeypatch
                              schedule[0]['at'],'America/New_York')
     assert record['state']=='failed' and record['ready'] is False
     assert record['result']==failure and record['returncode']==1
+    assert acknowledgments == [ack] and record['stdout'] == 'native progress\n \t\n'
     assert record['hermes_ingestion_turns']==0
     assert record['processing_timeout_s']==(930 if provider=='hindsight' else 900)
+
+
+def test_changed_transcript_is_rejected_before_native_work(tmp_path, monkeypatch):
+    from pacbench.workflows import delivery
+    schedule = prepare_sources(tmp_path, [message('one')], 'America/New_York')
+    source = tmp_path/'sources'/schedule[0]['id']
+    text = source/'messages.txt'
+    text.write_bytes(text.read_bytes() + b'\n')
+    monkeypatch.setattr(delivery.subprocess, 'run', lambda *a, **kw: pytest.fail('started native work'))
+    monkeypatch.setattr(delivery, 'activity_snapshot', lambda *args: {'state':'captured','at':'now','calls':[]})
+    record = delivery.ingest_day('memos', source, tmp_path/'arm', {'PACBENCH_USAGE_ROLES':'{}'},
+                                 schedule[0]['at'], 'America/New_York')
+    assert not record['ready'] and record['reason'] == 'Source document differs from frozen manifest'
 
 
 def test_recall_isolation_detects_real_native_session_or_builtin_facts(tmp_path):

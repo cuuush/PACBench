@@ -84,12 +84,13 @@ def audit_sources(root, messages, summary):
         meta = json.loads(manifest_bytes)
         ids=[m['source_id'] for m in batch]
         text=document_text(batch,at,version=version)
+        encoded=text.encode('utf-8')
         check(row['id']==day and row['at']==at and row['source_ids']==ids,'source availability schedule mismatch')
         check(row['file']==f'ingestion/{day}.json' and row['source_file']==f'sources/{day}/messages.txt','unsafe or unexpected ingestion path')
         check(hashlib.sha256(manifest_bytes).hexdigest()==row['source_manifest_sha256'],'source manifest hash mismatch')
         check(meta['version']==version and meta['source_ids']==ids and meta['at']==at,'source manifest differs from frozen observations')
-        check((source/'messages.txt').read_text()==text and json.loads((source/'messages.json').read_text())==batch,'delivered source text differs from frozen observations')
-        check(hashlib.sha256(text.encode()).hexdigest()==meta['document_sha256'],'source document hash mismatch')
+        check((source/'messages.txt').read_bytes()==encoded and json.loads((source/'messages.json').read_text())==batch,'delivered source text differs from frozen observations')
+        check(hashlib.sha256(encoded).hexdigest()==meta['document_sha256'],'source document hash mismatch')
         for name,sha in meta.get('fixture_hashes',{}).items():
             if Path(name).name != name:
                 errors.append('unsafe fixture path')

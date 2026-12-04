@@ -167,7 +167,7 @@ def test_controller_enrolls_before_clock_advance_and_message_worker(tmp_path,mon
             calls.append('enroll')
             result={'protocol':enrollment.PROTOCOL,'ready':enrollment_ready}
             return SimpleNamespace(returncode=0 if enrollment_ready else 1,
-                stdout=json.dumps(result),stderr='')
+                stdout='progress\n'+json.dumps(result)+'\n \t\n',stderr='')
         calls.append('submit')
         return SimpleNamespace(returncode=0,stdout=json.dumps({'ready':True}),stderr='')
     monkeypatch.setattr(ingestion.subprocess,'run',run)

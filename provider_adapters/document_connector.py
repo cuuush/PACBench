@@ -154,7 +154,7 @@ def mem0(source, root, at, processing_at):
         native_logger.setLevel(logging.WARNING)  # A quiet host must not suppress the native skip witness.
     logging.getLogger().addHandler(errors)
     try:
-        result=memory.add((source/'messages.txt').read_text(),user_id=cfg['user_id'],
+        result=memory.add((source/'messages.txt').read_bytes().decode('utf-8'),user_id=cfg['user_id'],
                           infer=True,metadata={'source':'daily-transcript','document_id':source.name,
                                                'collected_at':at})
     finally:
@@ -417,7 +417,7 @@ def hindsight(source,root,at,processing_at):
     provider.initialize('document-import',hermes_home=str(root/'hermes-home'),platform='cli')
     try:
         client=provider._get_client()
-        result=provider._run_sync(client.aretain(bank_id=cfg['bank_id'],content=(source/'messages.txt').read_text(),
+        result=provider._run_sync(client.aretain(bank_id=cfg['bank_id'],content=(source/'messages.txt').read_bytes().decode('utf-8'),
             timestamp=min(datetime.fromisoformat(m['written_at']) for m in json.loads((source/'messages.json').read_text())),
             document_id=source.name,metadata={'source':'daily-transcript','collected_at':at},retain_async=False))
         native = result.model_dump(mode='json')
@@ -497,19 +497,17 @@ def upload_honcho_document(client, host, config, source, at):
     from .reme_memos_documents import document
 
     text, _, digest = document(source)
-    session = client.session('source-' + digest[:24])
     owner, observer = host['peerName'], host['aiPeer']
-    session.add_peers([(client.peer(owner), SessionPeerConfig(observe_me=config.user_observe_me,
-                        observe_others=config.user_observe_others)),
-                       (client.peer(observer), SessionPeerConfig(observe_me=config.ai_observe_me,
-                        observe_others=config.ai_observe_others))])
+    session = client.session('source-' + digest[:24], peers=[
+        (owner, SessionPeerConfig(observe_me=config.user_observe_me, observe_others=config.user_observe_others)),
+        (observer, SessionPeerConfig(observe_me=config.ai_observe_me, observe_others=config.ai_observe_others)),
+    ])
     membership = session.get_peer_configuration(observer)
     if not membership.observe_others:
         raise ValueError('Honcho document is outside the recall observer scope')
     baseline = session.queue_status().model_dump(mode='json')
-    with (source / 'messages.txt').open('rb') as stream:
-        chunks = session.upload_file(file=(source.name + '.txt', stream, 'text/plain'), peer=owner,
-                                     metadata={'document_sha256': digest, 'collected_at': at})
+    chunks = session.upload_file(file=(source.name + '.txt', text.encode('utf-8'), 'text/plain'), peer=owner,
+                                 metadata={'document_sha256': digest, 'collected_at': at})
     rows = [dict(id=m.id, session_id=m.session_id, peer_id=m.peer_id, content=m.content,
                  metadata=m.metadata, created_at=m.created_at.isoformat()) for m in chunks]
     from pacbench.providers.honcho import verify_document
@@ -721,7 +719,7 @@ def supermemory(source,root,at,processing_at):
     client=Supermemory(api_key=os.environ['SUPERMEMORY_API_KEY'],base_url=cfg['base_url'],max_retries=0,timeout=30)
     delivery=json.loads((root/'document-ingestion-config.json').read_text())
     if delivery.get('dreaming')!='instant':raise ValueError('Undeclared Supermemory ingestion mode')
-    content=(source/'messages.txt').read_text()
+    content=(source/'messages.txt').read_bytes().decode('utf-8')
     try:
         result=client.add(tag,content=content,id=source.name,date=at,dreaming=delivery['dreaming'],
             metadata={'source':'daily-transcript','collected_at':at})

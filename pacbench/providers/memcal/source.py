@@ -615,7 +615,8 @@ def audit_import(component):
                     if row['source']!=m:
                         raise ValueError('Mailbox source metadata differs from the daily frozen input')
                     message=bridge.message(row['uid']);raw=proton.extract_text(message)
-                    if raw.replace('\r\n','\n').strip()!=m['text'].strip():raise ValueError('Native reader did not receive complete email body')
+                    if raw.replace('\r\n','\n').strip()!=m['text'].replace('\r\n','\n').strip():
+                        raise ValueError('Native reader did not receive complete email body')
                     verify_envelope(message, m, observed_headers)
                     key=('email',row['message_id'].strip('<>'));a=native[key];shaped,meta=proton._shape_body(raw,str(message['Subject']))
                     if shaped!=a['text'] or bool(a['from_me'])!=m['from_owner'] or datetime.fromisoformat(a['ts'])!=datetime.fromisoformat(m['written_at']):raise ValueError('Stored native email differs from stock reader output')

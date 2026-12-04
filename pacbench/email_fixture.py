@@ -108,7 +108,12 @@ def append_emails(path, messages, *, observed_headers_only=False):
         elif earlier:
             msg['In-Reply-To'] = earlier[-1]
             msg['References'] = ' '.join(earlier)
-        msg.set_content(source['text'])
+        body = source['text']
+        if re.search(r'\r(?!\n)', body):
+            # The text encoder converts a literal CR to a new SMTP line.
+            msg.set_content(body.encode('utf-8'), maintype='text', subtype='plain', params={'charset':'utf-8'})
+        else:
+            msg.set_content(body)
         folder = 'Sent' if source['from_owner'] else 'INBOX'
         counts[folder] += 1
         row = {'source': source, 'folder': folder, 'uid': counts[folder],

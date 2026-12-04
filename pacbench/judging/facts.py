@@ -3,8 +3,7 @@ import json
 from datetime import datetime
 
 from pacbench.judging.grade import UnusableJudgeResponse
-from pacbench.judging.paired import strict_json
-from pacbench.model_calls import ModelOutput
+from pacbench.model_calls import ModelOutput, strict_json
 
 INSTRUCTION = (
     'Grade only the latest answer in the question’s context. For each listed fact return yes if the answer conveys it, '
@@ -12,13 +11,37 @@ INSTRUCTION = (
     'Match each detail to the right event and date. Return only {"grades":[...]} in fact order.'
 )
 VERDICTS = {'yes': 'correct', 'wrong': 'misrepresented', 'missing': 'missed'}
+REFERENCE_INSTRUCTION = (
+    'Compare the candidate answer with the reference answer. For each required fact choose one label. '
+    '"yes" means the candidate gives the same information, even in different words. '
+    '"wrong" means the candidate gives a conflicting value for that detail of that event. '
+    '"missing" means the candidate leaves it out or says it is unknown. '
+    'A short yes or no answers the question as phrased. Only the candidate earns credit. '
+    'Example: for a day and time of Thursday at noon, "Thursday" gets ["yes","missing"] '
+    'and "Thursday at one" gets ["yes","wrong"]. Return only {"grades":[...]} in fact order.'
+)
 
 
-def grade_facts(question, answer, facts, generate, *, scope='', question_at=None):
+def fact_response_format(count):
+    """Constrain the model to one allowed label per authored fact."""
+    grades = {'type': 'array', 'minItems': count, 'maxItems': count,
+              'items': {'type': 'string', 'enum': list(VERDICTS)}}
+    schema = {'type': 'object', 'additionalProperties': False, 'required': ['grades'],
+              'properties': {'grades': grades}}
+    return {'type': 'json_schema', 'json_schema': {'name': 'fact_verdicts', 'strict': True, 'schema': schema}}
+
+
+def grade_facts(question, answer, facts, generate, *, scope='', question_at=None, reference_answer=None):
     """Call the judge once and return the semantic verdict keyed by the original fact ID."""
     if not facts or not all(isinstance(s, str) and s.strip() for s in (question, answer, *facts, *facts.values())):
         raise ValueError('A question, a received answer and named facts are required')
-    data = {'question': question, 'answer': answer}
+    data = {'question': question}
+    if reference_answer is None:
+        data['answer'] = answer
+    elif isinstance(reference_answer, str) and reference_answer.strip():
+        data['reference_answer'] = reference_answer
+    else:
+        raise ValueError('The reference answer must be nonempty text')
     if question_at is not None:
         local = datetime.fromisoformat(question_at)
         if local.utcoffset() is None:
@@ -27,7 +50,10 @@ def grade_facts(question, answer, facts, generate, *, scope='', question_at=None
     if scope:
         data['context'] = scope
     data['facts'] = list(facts.values())
-    response = generate(INSTRUCTION + '\n' + json.dumps(data, ensure_ascii=False))
+    if reference_answer is not None:
+        data['candidate_answer'] = answer
+    instruction = REFERENCE_INSTRUCTION if reference_answer is not None else INSTRUCTION
+    response = generate(instruction + '\n' + json.dumps(data, ensure_ascii=False))
     try:
         result = strict_json(response.text if isinstance(response, ModelOutput) else response)
         rows = result['grades']

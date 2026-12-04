@@ -25,6 +25,20 @@ RESPONSE_HEADER_ALLOWLIST = (
 )
 
 
+def strict_json(raw):
+    """Decode a model reply without accepting duplicate fields or nonfinite numbers."""
+    def unique_object(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError('Duplicate JSON field')
+        return result
+
+    def nonfinite(number):
+        raise ValueError('Nonfinite JSON number')
+
+    return json.loads(raw, parse_float=Decimal, object_pairs_hook=unique_object, parse_constant=nonfinite)
+
+
 def save_failed_response_body(record_path, body):
     """Keep exact failed bytes private instead of losing them during parsing."""
     private = record_path.parent / 'private'
@@ -129,12 +143,14 @@ class ModelClient:
     def __call__(self, prompt: str) -> ModelOutput:
         return self.complete([{"role": "user", "content": prompt}])
 
-    def complete(self, messages: list[dict[str, str]]) -> ModelOutput:
+    def complete(self, messages: list[dict[str, str]], *, response_format: dict | None = None) -> ModelOutput:
         request_body = {"model": self.model, "temperature": self.temperature,
                         "messages": messages}
         if self.reasoning_effort is not None:
             request_body["reasoning_effort"] = self.reasoning_effort
-        if self.json_mode:
+        if response_format is not None:
+            request_body["response_format"] = response_format
+        elif self.json_mode:
             request_body["response_format"] = {"type": "json_object"}
         if self.max_tokens is not None:
             request_body["max_tokens"] = self.max_tokens

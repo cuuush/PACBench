@@ -16,6 +16,7 @@ from typing import Literal
 from pacbench.corpus.prepare import read_spec
 from pacbench.corpus.r2 import FIXTURES, MANIFEST, ROOT, checked_file, compile_week
 from pacbench.corpus.sources import load_bundle
+from pacbench.model_calls import strict_json
 from pacbench.judging.format_review import DECODER
 from pacbench.judging.grade import (
     CONTEXT_JUDGE_PROTOCOL,
@@ -518,21 +519,6 @@ CHOICES = MappingProxyType({
     'missed': 'The latest answer omits the required fact or says it is unknown.',
     'misrepresented': 'The latest answer asserts a wrong value or contradicts the required fact.',
 })
-
-
-def _unique_object(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError('Duplicate JSON field')
-    return result
-
-
-def _nonfinite(number):
-    raise ValueError('Nonfinite JSON number')
-
-
-def strict_json(raw):
-    return json.loads(raw, parse_float=Decimal, object_pairs_hook=_unique_object, parse_constant=_nonfinite)
 
 
 @dataclass(frozen=True)

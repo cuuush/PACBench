@@ -413,6 +413,7 @@ def test_pizza_fact_checklist_covers_each_frozen_criterion_once_in_order():
 
 def test_answer_first_calibration_runs_the_public_command_and_keeps_the_key_local(tmp_path, monkeypatch):
     from contextlib import nullcontext
+    from types import SimpleNamespace
     from pacbench.__main__ import main
     from pacbench.judging import calibration
     from pacbench.model_calls import ModelOutput
@@ -428,17 +429,22 @@ def test_answer_first_calibration_runs_the_public_command_and_keeps_the_key_loca
     received = []
     def client(**options):
         assert options['reasoning_effort'] == 'none' and options['max_tokens'] == 2048
-        def respond(prompt):
+        def respond(messages, *, response_format):
+            prompt = messages[0]['content']
+            schema = response_format['json_schema']['schema']['properties']['grades']
+            assert schema['minItems'] == schema['maxItems'] == 1
+            assert schema['items']['enum'] == ['yes', 'wrong', 'missing']
             data = json.loads(prompt.split('\n', 1)[1])
-            assert set(data) == {'question', 'asked_on', 'answer', 'facts'}
-            received.append(data['answer'])
+            assert set(data) == {'question', 'asked_on', 'candidate_answer', 'facts', 'reference_answer'}
+            assert data['reference_answer'] == 'Pine Street.'
+            received.append(data['candidate_answer'])
             text, finish = [('{"grades":["yes"]}', 'stop'), ('{"grades":["yes"]}', 'stop'),
                             ('{"grades":["wrong"]}', 'length')][len(received) - 1]
             receipt = options['record_dir'] / f'{len(received)}.json'
             receipt.parent.mkdir(exist_ok=True)
             receipt.write_text(json.dumps({'response': {'choices': [{'finish_reason': finish}]}}))
             return ModelOutput(text, 'example', {}, str(receipt))
-        return respond
+        return SimpleNamespace(complete=respond)
     monkeypatch.setattr(calibration, 'cli_inference_route', lambda *args: nullcontext())
     monkeypatch.setattr(calibration, 'client_settings', lambda project: ('http://offline', 'unused'))
     monkeypatch.setattr(calibration, 'ModelClient', client)
@@ -460,18 +466,19 @@ def test_calibration_rejects_incomplete_answer_keys_before_model_access():
 
 def test_calibration_records_unanswered_examples_when_the_route_stops(tmp_path, monkeypatch):
     from contextlib import nullcontext
+    from types import SimpleNamespace
     from pacbench.__main__ import main
     from pacbench.judging import calibration
 
     path = tmp_path / 'spec.json'
     path.write_text(json.dumps({'question_at': '2026-10-05T12:00:00-04:00', 'checks': [
         {'id': 'street', 'prompt': 'What street?', 'expect': 'Pine.', 'facts': ['Pine Street.']}]}))
-    def rate_limited(prompt):
+    def rate_limited(messages, **kwargs):
         raise RuntimeError('HTTP 429')
     output = tmp_path / 'run'
     monkeypatch.setattr(calibration, 'cli_inference_route', lambda *args: nullcontext())
     monkeypatch.setattr(calibration, 'client_settings', lambda project: ('http://offline', 'unused'))
-    monkeypatch.setattr(calibration, 'ModelClient', lambda **kwargs: rate_limited)
+    monkeypatch.setattr(calibration, 'ModelClient', lambda **kwargs: SimpleNamespace(complete=rate_limited))
     assert main(['calibrate', str(path), '--output', str(output), '--budget-usd', '1']) == 1
     report = json.loads((output / 'summary.json').read_bytes())
     assert report['state'] == 'interrupted' and report['error'] == 'HTTP 429' and report['results'] == []

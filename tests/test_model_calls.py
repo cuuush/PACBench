@@ -243,3 +243,17 @@ def test_gateway_budget_refusal_is_terminal_without_transport_retry(tmp_path):
         with pytest.raises(RuntimeError,match='HTTP 429'):client('Write a scene')
     assert call.call_count==1 and not sleep.called
     assert len(list(tmp_path.glob('*.json')))==1
+
+
+def test_chat_uses_the_current_questions_exact_verdict_schema(tmp_path, monkeypatch):
+    from pacbench.judging.facts import fact_response_format
+
+    client = ModelClient(key='unused', model='test', record_dir=tmp_path, json_mode=True, max_tokens=2048)
+    monkeypatch.setattr(client, '_request', lambda body, *, protocol: body)
+    messages = [{'role': 'user', 'content': 'One answer.'}]
+    for count in (1, 4):
+        schema = fact_response_format(count)
+        request = client.complete(messages, response_format=schema)
+        assert request['max_tokens'] == 2048 and request['response_format'] == schema
+        assert request['response_format']['json_schema']['schema']['properties']['grades']['maxItems'] == count
+    assert client.complete(messages)['response_format'] == {'type': 'json_object'}

@@ -9,7 +9,7 @@ from pacbench.corpus.prepare import local_clock, normalize_week
 from pacbench.corpus.sources import read_spec
 from pacbench.evidence_store import binding_digest, read_json, save
 from pacbench.gateway_client import cli_inference_route, client_settings
-from pacbench.judging.facts import VERDICTS, grade_facts
+from pacbench.judging.facts import VERDICTS, fact_response_format, grade_facts
 from pacbench.judging.grade import UnusableJudgeResponse
 from pacbench.model_calls import ModelClient
 from pacbench.openrouter_route import ENDPOINT, MODEL
@@ -35,7 +35,8 @@ def examples(spec, week_start=None):
                     any(not isinstance(label, str) or label not in VERDICTS for label in example['grades'])):
                 raise ValueError(f"{row['id']} needs an answer and one yes, wrong or missing per fact")
             cases.append({'question_id': row['id'], 'question': row['prompt'], 'at': row['at'],
-                          'facts': facts, 'answer': example['answer'], 'expected': example['grades']})
+                          'reference': row['expect'], 'facts': facts, 'answer': example['answer'],
+                          'expected': example['grades']})
     if not cases:
         raise ValueError('The spec has no questions to calibrate')
     return cases
@@ -64,7 +65,7 @@ def main(argv=None):
         save(output / 'examples.json', plan)
         base, token = client_settings('pacbench-judge')
         judge = ModelClient(key=token, model=MODEL, record_dir=output / 'model-calls',
-                            url=base + '/chat/completions', json_mode=True, max_tokens=2048,
+                            url=base + '/chat/completions', max_tokens=2048,
                             reasoning_effort='none', max_attempts=1)
         rows = []
         report = {'state': 'running', 'cases_hash': plan['cases_hash'], 'model': MODEL,
@@ -73,7 +74,8 @@ def main(argv=None):
             for case in cases:
                 result = {'question_id': case['question_id'], 'actual': None}
                 def generate(prompt):
-                    response = judge(prompt)
+                    response = judge.complete([{'role': 'user', 'content': prompt}],
+                                              response_format=fact_response_format(len(case['facts'])))
                     path = Path(response.record_path)
                     result['receipt'] = str(path.relative_to(output))
                     if read_json(path)['response']['choices'][0]['finish_reason'] != 'stop':
@@ -81,7 +83,8 @@ def main(argv=None):
                     return response
                 facts = {str(index): fact for index, fact in enumerate(case['facts'])}
                 try:
-                    grades = grade_facts(case['question'], case['answer'], facts, generate, question_at=case['at'])
+                    grades = grade_facts(case['question'], case['answer'], facts, generate, question_at=case['at'],
+                                        reference_answer=case['reference'])
                     result['actual'] = list(grades.values())
                 except UnusableJudgeResponse as error:
                     result['error'] = str(error)

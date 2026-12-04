@@ -19,7 +19,7 @@ Put conversations under the weekday where they happen. Each has an `id`, a human
 }
 ```
 
-Run `python -m pacbench calibrate specs/pizza_week.json` to inspect every example and expected label offline. Add `--budget-usd AMOUNT` to run the same examples through the inexpensive OpenRouter judge with reasoning off. Each question's `expect` answer should get full credit. Additional `examples` can test paraphrases, partial answers and incorrect answers. The grader sees the question, the answer under test and the facts. The answer key stays local. Inspect any mismatch before freezing the benchmark. The original reviewed week remains available as `run pizza-week`.
+Run `python -m pacbench calibrate specs/pizza_week.json` to inspect every example and expected label offline. Add `--budget-usd AMOUNT` to test them through OpenRouter with reasoning off. Each question's `expect` gives the judge a reference answer. Additional `examples` can test paraphrases, partial answers and incorrect answers. The judge compares each candidate with the reference on the listed facts. The response schema permits one label per fact. Code compares those labels with the author's private answer key. Inspect any mismatch before freezing the benchmark. The reviewed 17-question week remains available as `run pizza-week`.
 
 Turns in the same conversation resume one actual Hermes session. A different conversation ID starts fresh while preserving the provider's memory. Reuse an ID on a later day to resume it. Each turn can override `time`; otherwise turns are two minutes apart. Planned story turns are distinct from omission-recovery follow-ups.
 
@@ -27,13 +27,13 @@ Preparation derives independently assessable criteria from each expectation, ver
 
 Use `run --plan` to inspect each frozen question, fact ID, statement and source reference before starting providers. When authoring a fact, identify its person or event and specify whether it describes the original, proposed or agreed plan. Keep independently gradable details in separate facts.
 
-For semantic verification alone, `grade_facts` sends the answer and its ordered facts to your model in one request. For “Are we getting pizza?”, the facts can be “Pizza is agreed” and “The pizza plan is for Friday.” “Yep, Friday” conveys both. “Yep, Saturday” confirms pizza and contradicts the day. Code maps the returned labels to fact IDs and rejects incomplete replies. The native evaluation also measures recovery and retrieval evidence.
+For “Are we getting pizza?”, “Yep” answers the question in full. Ask “What day?” to check Friday. If the question itself is “Are we getting pizza Friday?”, a plain “Yep” confirms the Friday plan. `grade_facts` checks the ordered facts in one request and maps the resulting labels back to their IDs. Native evaluation also measures recovery and retrieval evidence.
 
 ```python
 from pacbench.judging.facts import grade_facts
 
-facts = {"agreed": "Pizza is agreed.", "day": "The pizza plan is for Friday."}
-verdicts = grade_facts("Are we getting pizza?", "Yep, Friday.", facts, model)
+facts = {"agreed": "Pizza is agreed."}
+verdicts = grade_facts("Are we getting pizza?", "Yep.", facts, model, reference_answer="Yes.")
 ```
 
 For supplied factual questions, `event-scoped-v7` uses one independent request to review both the drafted criteria and the supplied question. Both reviews must pass; the shared request and response are bound to the frozen contract. Generated questions and behavioral checks retain their existing review sequence. Corpus-wide realism review remains separate.

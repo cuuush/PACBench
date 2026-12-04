@@ -62,6 +62,24 @@ def test_full_append_and_replay_are_idempotent(tmp_path):
     assert {x.name:x.read_bytes() for x in tmp_path.iterdir()}==before
 
 
+def test_contact_files_are_verified_and_reused_when_the_roster_is_unchanged(tmp_path, monkeypatch):
+    import pacbench.imessage_fixture as module
+
+    path = tmp_path / 'chat.db'
+    append(path, [])
+    assert path.is_file() and roster(path) == []
+    monday, thursday, friday = rows()
+    append(path, [monday, thursday])
+    contacts = path.with_suffix('.contacts.vcf')
+    before = contacts.read_bytes()
+    monkeypatch.setattr(module, '_contacts', lambda *_: pytest.fail('rebuilt the same native Contacts'))
+    assert append(path, [friday])['added'] == 1
+    assert contacts.read_bytes() == before
+    contacts.write_bytes(b'changed after release')
+    with pytest.raises(ValueError, match='modified temporal fixture'):
+        append(path, [friday])
+
+
 def test_legacy_default_and_unknown_conditions_stay_closed(tmp_path):
     with pytest.raises(ValueError,match='historical membership'):append_messages(tmp_path/'old.db',rows())
     with pytest.raises(ValueError,match='Unknown'):append_messages(tmp_path/'new.db',[],membership_condition='anything')

@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from pacbench import harness
-from pacbench.evidence_store import save
+from pacbench.evidence_store import file_sha, save
 from pacbench.providers import eligibility
 from pacbench.usage import activity_snapshot, window
 from pacbench.workflows import source_plan as source_plan
@@ -195,48 +195,52 @@ def prepare_sources(output, messages, timezone, *, native_fixtures=True, members
                     observed_email_headers_only=False, question_times=None):
     from pacbench.email_fixture import append_emails
     from pacbench.imessage_fixture import append_messages
-    schedule=[]
-    previous=None
-    previous_mail=None
+    schedule = []
+    previous_chat = previous_mail = mailbox = None
+    previous_mail_hash = None
+    membership = membership_condition or os.environ.get('PACBENCH_IMESSAGE_MEMBERSHIP_CONDITION') or None
     releases = source_plan.daily_releases(messages, timezone)
     if question_times is not None:
         releases = document_releases(releases, question_times, timezone)
     for day, at, batch in releases:
-        root=output/'sources'/day
+        root = output / 'sources' / day
         root.mkdir(parents=True)
-        text=source_plan.document_text(batch,at)
-        (root/'messages.txt').write_text(text)
-        save(root/'messages.json',batch)
-        fixture=None
-        imessages=[m for m in batch if m['channel']=='imessage']
-        names=sorted({name for m in batch for name in (m.get('structured') or {}).get('participants',[])})
-        if native_fixtures and (imessages or any(m['channel']=='email' for m in batch)):
-            if previous:
-                for src in previous.glob('chat.*'):
-                    shutil.copyfile(src,root/src.name)
-            fixture=append_messages(root/'chat.db',imessages,contacts=names,
-                membership_condition=membership_condition or os.environ.get('PACBENCH_IMESSAGE_MEMBERSHIP_CONDITION') or None)
-            previous=root
-        elif previous:
-            for src in previous.glob('chat.*'):
-                shutil.copyfile(src,root/src.name)
-        emails=[m for m in batch if m['channel']=='email']
-        mailbox=None
-        if native_fixtures and (emails or observed_email_headers_only):
-            if previous_mail:
-                shutil.copyfile(previous_mail/'mailbox.json',root/'mailbox.json')
-            mailbox=append_emails(root/'mailbox.json',emails,observed_headers_only=observed_email_headers_only)
-            previous_mail=root
-        # Freeze the actual source format and availability separately from grading.
-        save(root/'source.json',{'version':source_plan.VERSION,'at':at,'source_ids':[m['source_id'] for m in batch],
-            'document_sha256':hashlib.sha256(text.encode()).hexdigest(),'fixture':fixture,
-            **({'transport_condition':'logical-document-metadata-v1'} if not native_fixtures else {}),
-            **({'mailbox':mailbox} if mailbox else {}),
-            'fixture_hashes':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in
-                              [*root.glob('chat.*'),*root.glob('mailbox.json')]}})
-        schedule.append({'id':day,'at':at,'source_ids':[m['source_id'] for m in batch],
-                         'source_file':f'sources/{day}/messages.txt','file':f'ingestion/{day}.json',
-                         'source_manifest_sha256':hashlib.sha256((root/'source.json').read_bytes()).hexdigest()})
+        text = source_plan.document_text(batch, at).encode()
+        (root / 'messages.txt').write_bytes(text)
+        save(root / 'messages.json', batch)
+        source_ids = [m['source_id'] for m in batch]
+        manifest = {'version':source_plan.VERSION, 'at':at, 'source_ids':source_ids,
+                    'document_sha256':hashlib.sha256(text).hexdigest(), 'fixture':None}
+        if native_fixtures:
+            if previous_chat:
+                for src in previous_chat.glob('chat.*'):
+                    shutil.copyfile(src, root / src.name)
+            imessages = [m for m in batch if m['channel'] == 'imessage']
+            emails = [m for m in batch if m['channel'] == 'email']
+            if imessages or emails:
+                names = sorted({name for m in batch for name in (m.get('structured') or {}).get('participants', [])})
+                manifest['fixture'] = append_messages(root / 'chat.db', imessages, contacts=names, membership_condition=membership)
+                previous_chat = root
+            if emails or observed_email_headers_only:
+                path = root / 'mailbox.json'
+                if previous_mail:
+                    shutil.copyfile(previous_mail, path)
+                if emails or previous_mail is None:
+                    mailbox = append_emails(path, emails, observed_headers_only=observed_email_headers_only)
+                manifest['mailbox'] = mailbox
+                previous_mail = path
+        else:
+            manifest['transport_condition'] = 'logical-document-metadata-v1'
+        manifest['fixture_hashes'] = {p.name:file_sha(p) for p in (*root.glob('chat.*'), *root.glob('mailbox.json'))}
+        if 'mailbox' in manifest:
+            digest = manifest['fixture_hashes']['mailbox.json']
+            if not emails and previous_mail_hash is not None and digest != previous_mail_hash:
+                raise ValueError('Copied native mailbox differs from the previous release')
+            previous_mail_hash = digest
+        save(root / 'source.json', manifest)
+        schedule.append({'id':day, 'at':at, 'source_ids':source_ids,
+                         'source_file':f'sources/{day}/messages.txt', 'file':f'ingestion/{day}.json',
+                         'source_manifest_sha256':file_sha(root / 'source.json')})
     return schedule
 
 

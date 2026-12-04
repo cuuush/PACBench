@@ -90,6 +90,22 @@ def test_email_daily_snapshot_has_no_future_messages_and_shared_contact(tmp_path
         assert identity('Ben')['handle'] in vcf and mail_address('Ben') in vcf
 
 
+def test_unchanged_daily_mailbox_receipt_requires_the_previous_bytes(tmp_path, monkeypatch):
+    from pacbench.workflows import delivery
+    from tests.test_imessage_membership import message
+
+    mail = exchange()[0]
+    chat = message('new-chat', '2026-10-12T17:00:00-04:00')
+    copy = delivery.shutil.copyfile
+    def corrupt(src, dest):
+        copy(src, dest)
+        if dest.name == 'mailbox.json':
+            dest.write_bytes(b'{"messages":[]}\n')
+    monkeypatch.setattr(delivery.shutil, 'copyfile', corrupt)
+    with pytest.raises(ValueError, match='mailbox differs from the previous release'):
+        prepare_sources(tmp_path, [mail, chat], 'America/New_York', observed_email_headers_only=True)
+
+
 def test_stalled_tls_client_cannot_block_native_reads_or_mailbox_close(tmp_path):
     path = tmp_path/'mailbox.json'
     append_emails(path, exchange())

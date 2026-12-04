@@ -286,23 +286,38 @@ def _schema_operations(group):
     return query,operations
 
 
-def read(env):
+def read(env, *, ids_only=False, known=()):
+    """Keep only the requested rows from the native paged inventory."""
     endpoint=env['HINDSIGHT_API_URL']
     if not endpoint.startswith('http://127.0.0.1:'):raise ValueError('Nonlocal trace server')
     base=endpoint.rstrip('/')+'/v1/default/banks/'+urllib.parse.quote(env['HINDSIGHT_BANK_ID'],safe='')
-    rows=[]
-    while True:
-        offset = len(rows)
-        query=urllib.parse.urlencode({'operation':'reflect','call_type':'llm','limit':100,'offset':offset})
-        with urllib.request.urlopen(base+'/llm-requests?'+query,timeout=10) as response:value=json.load(response)
-        rows.extend(value['items'])
-        if len(rows)>=value['total']:return rows
-        if not value['items']:
-            raise ValueError('Native trace inventory ended before its reported total')
+    # The writer can flush during offset pagination. Retry a shifted inventory
+    # once, so an omitted row cannot quietly disappear from the trace witness.
+    for _ in range(2):
+        rows, seen = [], set()
+        offset, total = 0, None
+        while True:
+            query = urllib.parse.urlencode({'operation':'reflect', 'call_type':'llm', 'limit':500, 'offset':offset})
+            with urllib.request.urlopen(base+'/llm-requests?'+query, timeout=10) as response:
+                page = json.load(response)
+            if total is not None and total != page['total']:
+                break
+            total = page['total']
+            for row in page['items']:
+                identifier = row['id']
+                seen.add(identifier)
+                if identifier not in known:
+                    rows.append(identifier if ids_only else row)
+            offset += len(page['items'])
+            if offset == len(seen) == total:
+                return rows
+            if not page['items'] or offset != len(seen) or offset >= total:
+                break
+    raise ValueError('Native trace inventory changed or ended before its reported total')
 
 
 def snapshot(env):
-    try:return {'ids':[row['id'] for row in read(env)]}
+    try:return {'ids':read(env, ids_only=True)}
     except Exception as exc:return {'error':type(exc).__name__}
 
 
@@ -378,12 +393,14 @@ def capture(env,before,turn):
         known=set(before['ids'])
         expected=Counter((c.get('input',c.get('arguments',{})) or {}).get('query')
                          for c in turn.tool_calls if c.get('name')=='hindsight_reflect')
+        previous = None
         while True:
-            rows=read(env)
-            delta=[r for r in rows if r['id'] not in known]
-            witness=_save_snapshot(env,delta)
-            traces=convert(delta,turn)
-            observed=Counter(t['record']['query'] for t in traces if t['attribution']=='explicit-query-match' and t['record']['complete'])
+            delta = read(env, known=known)
+            if delta != previous:
+                witness = _save_snapshot(env, delta)
+                traces = convert(delta, turn)
+                observed = Counter(t['record']['query'] for t in traces if t['attribution']=='explicit-query-match' and t['record']['complete'])
+                previous = delta
             now=time.monotonic()
             if now>=deadline or not expected-observed:break
             time.sleep(0.25)

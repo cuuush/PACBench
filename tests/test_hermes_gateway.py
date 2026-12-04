@@ -266,6 +266,44 @@ def test_control_probe_requires_native_ready_and_same_environment(tmp_path, monk
     assert "p.get('pid')==int(sys.argv[2])" in probe.call_args.args[0][3]
 
 
+def test_installed_client_validates_native_identity_and_endpoint_without_fork(tmp_path, monkeypatch):
+    from pacbench.harness import ISOLATED_BIN
+    discovery = pytest.importorskip('hermes_cli.gateway_runtime_discovery')
+    runtime = pytest.importorskip('hermes_cli.gateway_runtime')
+    python = ISOLATED_BIN.with_name('python')
+    monkeypatch.setattr(gateway.sys, 'executable', str(python))
+    monkeypatch.setattr(gateway.subprocess, 'run', Mock(side_effect=AssertionError('unexpected child')))
+    identify = Mock(return_value={'pid':42})
+    endpoint = Mock(return_value=Mock(state='starting'))
+    monkeypatch.setattr(discovery, 'query_identify', identify)
+    monkeypatch.setattr(runtime, '_endpoint', endpoint)
+    assert not gateway._control_ready(tmp_path, 41, python, {}, timeout=.25)
+    endpoint.assert_not_called()
+    assert not gateway._control_ready(tmp_path, 42, python, {}, timeout=.25)
+    endpoint.return_value.state = 'ready'
+    assert gateway._control_ready(tmp_path, 42, python, {}, timeout=.25)
+    identify.assert_called_with(tmp_path, timeout=.25)
+    endpoint.assert_called_with({'pid':42}, tmp_path, control_home=tmp_path)
+    identify.side_effect = TimeoutError
+    assert not gateway._control_ready(tmp_path, 42, python, {}, timeout=.25)
+
+
+@pytest.mark.parametrize('clock_in_parent', [False, True])
+def test_installed_client_keeps_clocked_control_probe_in_its_child(tmp_path, monkeypatch, clock_in_parent):
+    from pacbench.harness import ISOLATED_BIN
+    python = ISOLATED_BIN.with_name('python')
+    monkeypatch.setattr(gateway.sys, 'executable', str(python))
+    probe = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(gateway.subprocess, 'run', probe)
+    env = {}
+    if clock_in_parent:
+        monkeypatch.setenv('FAKETIME_NO_CACHE', '1')
+    else:
+        env['LD_PRELOAD'] = '/run-owned-clock.so'
+    assert gateway._control_ready(tmp_path, 42, python, env, timeout=3)
+    assert probe.call_args.kwargs['env'] is env
+
+
 def test_simulated_clock_preflight_accepts_only_verified_v4(tmp_path):
     from provider_adapters import honcho_clock
     from pacbench.provider_clock import LEGACY_LIBRARY_SHA256, LIBRARY

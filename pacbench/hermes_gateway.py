@@ -7,10 +7,12 @@ import json
 import math
 import os
 import subprocess
+import sys
 import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from importlib.util import find_spec
 from pathlib import Path
 
 
@@ -95,8 +97,6 @@ def _ready(home: Path, pid: int) -> bool:
     state = _read_record(home / 'gateway_state.json')
     return bool(state and state.get('pid') == pid and state.get('start_time') == record['start_time']
                 and state.get('hermes_home') == str(home) and state.get('gateway_state') == 'running')
-    # Native discovery authenticates either the direct socket or its private
-    # short-path pointer. Long run homes exceed Unix sun_path limits.
 
 
 def _published_ready(home,pid):
@@ -109,6 +109,22 @@ def _published_ready(home,pid):
 
 def _control_ready(home: Path, pid: int, python: Path, env: dict, timeout: float) -> bool:
     """Require the same native identify check the CLI uses, in the same clock."""
+    from .harness import ISOLATED_BIN, ISOLATED_TREE
+
+    if python == Path(sys.executable) == ISOLATED_BIN.with_name('python'):
+        clocks = {'LD_PRELOAD', 'FAKETIME', 'PACBENCH_PYTHON_CLOCK_FILE', 'PACBENCH_REUSE_CLOCK_STATE'}
+        keys = env.keys() | os.environ.keys()
+        if (clocks.isdisjoint(keys) and not any(k.startswith('FAKETIME_') for k in keys)
+                and all(getattr(find_spec(name), 'origin', None) == str(ISOLATED_TREE / name / '__init__.py')
+                        for name in ('hermes_cli', 'gateway'))):
+            from hermes_cli.gateway_runtime import _endpoint
+            from hermes_cli.gateway_runtime_discovery import query_identify
+
+            try:
+                payload = query_identify(home, timeout=min(2., timeout))
+                return payload.get('pid') == pid and _endpoint(payload, home, control_home=home).state == 'ready'
+            except (OSError, ValueError, TypeError):
+                return False
     code = ("import sys; from pathlib import Path; "
             "from hermes_cli.gateway_runtime_discovery import query_identify; "
             "from hermes_cli.gateway_runtime import _endpoint; "

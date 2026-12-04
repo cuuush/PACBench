@@ -56,7 +56,7 @@ def test_legacy_native_tools_with_final_json_schema_remain_supported():
 
 
 def test_incomplete_native_reflection_traces_never_assert_clean_retention(monkeypatch):
-    monkeypatch.setattr('pacbench.providers.hindsight_evidence.read',lambda env:[])
+    monkeypatch.setattr('pacbench.providers.hindsight_evidence.read',lambda env, **kw:[])
     monkeypatch.setattr('pacbench.providers.hindsight_evidence.time.monotonic',iter([0,7]).__next__)
     traces=capture({}, {'ids':[]}, make_turn())
     assert traces[0]['error']=='Native reflection trace coverage incomplete'
@@ -109,6 +109,40 @@ def test_complete_traces_stop_after_native_flush_without_waiting_for_deadline(mo
     traces=capture({}, {'ids':[]}, make_turn())
     assert read.call_count==1
     assert len(traces)==1 and traces[0]['record']['complete']
+
+
+def test_trace_reader_retries_a_moving_inventory_and_keeps_only_new_rows(monkeypatch):
+    import io
+    import json
+    from urllib.parse import parse_qs, urlsplit
+    from pacbench.providers import hindsight_evidence as traces
+
+    items = [{'id': str(i), 'input': [i]} for i in range(502)]
+    pages = iter([(items[1:501], 501), (items[500:], 502),
+                  (items[:500], 502), (items[500:], 502)])
+    offsets = []
+    def serve(url, timeout):
+        query = parse_qs(urlsplit(url).query)
+        assert query['limit'] == ['500'] and query['operation'] == ['reflect'] and query['call_type'] == ['llm']
+        offsets.append(int(query['offset'][0]))
+        batch, total = next(pages)
+        return io.BytesIO(json.dumps({'items': batch, 'total': total}).encode())
+    monkeypatch.setattr(traces.urllib.request, 'urlopen', serve)
+    env = {'HINDSIGHT_API_URL':'http://127.0.0.1:1', 'HINDSIGHT_BANK_ID':'one'}
+    assert traces.read(env, known={str(i) for i in range(1,501)}) == [items[0], items[-1]]
+    assert offsets == [0,500,0,500]
+
+
+def test_ambiguous_native_trace_inventory_keeps_coverage_unknown(monkeypatch):
+    import io
+    from pacbench.providers import hindsight_evidence as traces
+
+    duplicate = b'{"total":2,"items":[{"id":"same"},{"id":"same"}]}'
+    monkeypatch.setattr(traces.urllib.request, 'urlopen', lambda *a, **kw: io.BytesIO(duplicate))
+    env = {'HINDSIGHT_API_URL':'http://127.0.0.1:1', 'HINDSIGHT_BANK_ID':'one'}
+    before = traces.snapshot(env)
+    assert before == {'error':'ValueError'}
+    assert 'error' in traces.capture(env, before, make_turn())[0]
 
 
 def schema_rows(repeated=False):
@@ -184,7 +218,7 @@ def test_schema_ambiguous_or_changed_native_evidence_fails_closed(mutation):
 def test_raw_native_snapshot_survives_conversion_failure_privately(tmp_path,monkeypatch):
     import json,hashlib,stat
     rows=schema_rows();rows[1]['output']='incomplete JSON'
-    monkeypatch.setattr('pacbench.providers.hindsight_evidence.read',lambda env:rows)
+    monkeypatch.setattr('pacbench.providers.hindsight_evidence.read',lambda env, **kw:rows)
     traces=capture({'PACBENCH_HINDSIGHT_TRACE_DIR':str(tmp_path)}, {'ids':[]},make_turn())
     assert traces[0]['error'].startswith('Native trace observation failed:')
     witness=traces[0]['native_snapshot'];path=tmp_path/(witness['sha256']+'.json')

@@ -239,6 +239,7 @@ def request_record(row):
     record.update(generation_ids=sorted(identities | receipt_ids), cost_receipts=receipts,
         actual_usd=usd(actual), actual_display_usd=cents(actual), receipt_conflict=conflict,
         conservative_accounted_usd=usd(bound), duration_s=duration,
+        admission_wait_s=usd(amount(row.get('admission_wait_s'))),
         token_price_estimate_usd=usd(amount(row.get('token_price_estimate_usd'))),
         generation_lookup_identity_mismatch=bool(generation_receipt) and
             (len(identities) != 1 or generation_receipt.get('id') not in identities),
@@ -265,17 +266,31 @@ def request_record(row):
     return record
 
 
-def summarize(rows):
+def request_records(rows):
+    """Resolve shared generation identities before grouping by provider or phase."""
     records = [request_record(row) for row in rows]
     owners = {}
     for record in records:
         for identifier in record['generation_ids']:
             owners.setdefault(identifier, set()).add(record['id'])
-    duplicates = {identifier for identifier, ids in owners.items() if len(ids) > 1}
-    for record in records:
-        if duplicates.intersection(record['generation_ids']):
-            record.update(actual_usd=None, actual_display_usd=None, receipt_conflict=True,
-                          route_status='conflicting', billing_provider=None, upstream_provider=None)
+    duplicates = {identifier: sorted(ids) for identifier, ids in owners.items() if len(ids) > 1}
+    if duplicates:
+        for record in records:
+            if not duplicates.keys().isdisjoint(record['generation_ids']):
+                record.update(actual_usd=None, actual_display_usd=None, receipt_conflict=True,
+                              route_status='conflicting', billing_provider=None, upstream_provider=None)
+                conflict = 'generation-identity-shared-by-multiple-requests'
+                if conflict not in record['route_conflicts']:
+                    record['route_conflicts'].append(conflict)
+    return records, duplicates
+
+
+def summarize(rows):
+    records, _ = request_records(rows)
+    return summarize_records(records)
+
+
+def summarize_records(records):
     known = [amount(r['actual_usd']) for r in records if r['actual_usd'] is not None]
     complete = bool(records) and len(known) == len(records)
     observed = sum(known, Decimal(0)) if known else None
@@ -283,6 +298,7 @@ def summarize(rows):
     estimates = [amount(r['token_price_estimate_usd']) for r in records
                  if r['actual_usd'] is None and r['token_price_estimate_usd'] is not None]
     unresolved = [amount(r['conservative_accounted_usd']) for r in records if r['state'] != 'settled']
+    admission_waits = [amount(r['admission_wait_s']) for r in records if r['admission_wait_s'] is not None]
     def available(values):
         return usd(sum(values, Decimal(0))) if values and all(v is not None for v in values) else None
     result = {'requests': len(records), 'actual_receipt_requests': len(known),
@@ -304,6 +320,8 @@ def summarize(rows):
         'requests_missing_http_status': sum(r['http_status'] is None for r in records),
         'timed_requests': sum(r['duration_s'] is not None for r in records),
         'observed_request_duration_s': available([amount(r['duration_s']) for r in records if r['duration_s'] is not None]),
+        'requests_with_admission_wait': len(admission_waits),
+        'observed_admission_wait_s': available(admission_waits),
         'request_ids': [r['id'] for r in records]}
     for key in ('input_tokens', 'output_tokens', 'reasoning_tokens', 'cached_tokens'):
         values = [r[key] for r in records if r[key] is not None]
@@ -383,20 +401,30 @@ class EventReader:
         self.events.append(event)
         if self.callback:self.callback(event)
 
-    def feed(self,data):
-        try:self.buffer+=self.decoder.decode(data)
-        except UnicodeError:self.errors+=1;return
-        while '\n' in self.buffer:
-            line,self.buffer=self.buffer.split('\n',1);line=line.rstrip('\r')
+    def feed(self, data):
+        try:
+            text = self.buffer + self.decoder.decode(data)
+        except UnicodeError:
+            self.errors += 1
+            return
+        start = 0
+        while (end := text.find('\n', start)) != -1:
+            line = text[start:end].rstrip('\r')
+            start = end + 1
             if line.startswith('data:'):
-                if self.done_frames:self.data_after_done=True
-                self.sse=True;self.lines.append(line[5:].lstrip(' '))
-            elif not line and self.sse:self._event(framed=True)
-            elif not line:continue
-            elif line.startswith((':','event:','id:','retry:')):self.sse=True
+                if self.done_frames:
+                    self.data_after_done = True
+                self.sse = True
+                self.lines.append(line[5:].lstrip(' '))
+            elif not line:
+                self._event(framed=True)
+            elif line.startswith((':', 'event:', 'id:', 'retry:')):
+                self.sse = True
             elif not self.sse:
                 # Non-streaming JSON can contain newlines. Keep it intact.
-                self.buffer=line+'\n'+self.buffer;break
+                self.buffer = line + text[end:]
+                return
+        self.buffer = text[start:]
 
     def finish(self):
         try:self.buffer+=self.decoder.decode(b'',final=True)

@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import time
 from collections import deque
+from copy import deepcopy
 from datetime import datetime, timezone
 from io import TextIOWrapper
 from pathlib import Path
@@ -290,6 +291,7 @@ def run_turn(prompt: str, *, at: str, home: Path, allowlist: str,
     started = time.monotonic()
     gateway_witness = None
     timeout_note = None
+    result = None
     try:
         from .hermes_gateway import turn_gateway
         with turn_gateway(home, ISOLATED_BIN.parent / "python", env, cwd=workspace,
@@ -316,10 +318,11 @@ def run_turn(prompt: str, *, at: str, home: Path, allowlist: str,
                     proc=subprocess.run(cmd,capture_output=True,text=True,timeout=remaining,env=env,cwd=str(workspace))
             gateway_witness['real_cli_result_received_at']=datetime.now(timezone.utc).isoformat()
             if on_answer_ready is not None and proc.returncode == 0:
-                preview = _parse_turn(prompt, at, proc, time.monotonic() - started)
-                if preview.session_id and preview.answer.strip() and (not session_id or session_id == preview.session_id):
-                    preview.hermes_gateway = gateway_witness
-                    preview.provider_clock = clock_record
+                result = _parse_turn(prompt, at, proc, time.monotonic() - started)
+                if result.session_id and result.answer.strip() and (not session_id or session_id == result.session_id):
+                    preview = deepcopy(result)
+                    preview.hermes_gateway = deepcopy(gateway_witness)
+                    preview.provider_clock = deepcopy(clock_record)
                     preview.context_isolation = actual_context(home, preview.session_id, workspace)
                     _recover_tool_results(preview, home / 'state.db')
                     capture_turn_context(preview, home, env, api_inputs_before, context_before)
@@ -327,11 +330,16 @@ def run_turn(prompt: str, *, at: str, home: Path, allowlist: str,
                     if not preview.policy_blocks and preview.context_isolation['state'] == 'pass':
                         on_answer_ready(preview)
     except subprocess.TimeoutExpired as exc:
+        result = None
         timeout_note = f"Hermes turn timed out after {timeout_s}s (cmd: {' '.join(map(str, cmd))})"
         def decode(value):
             return value.decode(errors="replace") if isinstance(value, bytes) else value or ""
         proc = subprocess.CompletedProcess(cmd, -1, decode(exc.stdout), timeout_note + "\n" + decode(exc.stderr))
-    result = _parse_turn(prompt, at, proc, time.monotonic() - started)
+    elapsed = time.monotonic() - started
+    if result is None:
+        result = _parse_turn(prompt, at, proc, elapsed)
+    else:
+        result.latency_s = round(elapsed, 2)
     if timeout_note:
         result.timed_out = True
         result.stderr_tail = timeout_note

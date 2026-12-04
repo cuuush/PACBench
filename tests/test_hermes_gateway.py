@@ -184,12 +184,21 @@ def test_answer_receipt_precedes_cleanup_without_skipping_native_capture(tmp_pat
     monkeypatch.setattr(harness,'capture_provider_traces',lambda *a:observed.append('captured'))
     monkeypatch.setattr(harness,'enforce_provider_tools',lambda *a:None)
     monkeypatch.setattr(harness,'_recover_tool_results',lambda *a:None)
-    monkeypatch.setattr(harness.subprocess,'run',lambda *a,**kw:subprocess.CompletedProcess(['stub'],0,'',''))
-    monkeypatch.setattr(harness,'_parse_turn',lambda prompt,at,proc,latency:harness.TurnResult(
-        prompt=prompt,at=at,answer='Synthetic answer',tool_calls=[],tool_results=[],policy_blocks=0,
-        latency_s=latency,returncode=0,stderr_tail='',raw_events=1))
-    result=harness.run_turn('q',at='2026-10-06T09:00:00-04:00',home=tmp_path,allowlist='')
-    assert observed==['native-write-drain','captured'] and result.hermes_gateway['stopped']
+    parse = Mock(wraps=harness._parse_turn)
+    monkeypatch.setattr(harness, '_parse_turn', parse)
+    events = [{'type':'tool_call','name':'search','input':{'query':'pizza'}},
+              {'type':'result','session_id':'current','text':'Synthetic answer'}]
+    monkeypatch.setattr(harness.subprocess,'run',lambda *a,**kw:subprocess.CompletedProcess(
+        ['stub'],0,'\n'.join(map(json.dumps,events)),''))
+    def preview(turn):
+        observed.append('early grade')
+        assert not turn.hermes_gateway['stopped']
+        turn.tool_calls[0]['input']['query'] = 'changed'
+        turn.hermes_gateway.clear()
+    result=harness.run_turn('q',at='2026-10-06T09:00:00-04:00',home=tmp_path,allowlist='',on_answer_ready=preview)
+    parse.assert_called_once()
+    assert observed==['early grade','native-write-drain','captured'] and result.hermes_gateway['stopped']
+    assert result.tool_calls[0]['input']=={'query':'pizza'}
     assert result.context_isolation['state']=='pass'
     assert result.lifecycle_timing['post_answer_cleanup_s'] is not None
     assert 'upper bound' in result.lifecycle_timing['answer_ready_evidence']

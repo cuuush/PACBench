@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pacbench.evidence_store import save
 from pacbench.gateway_client import STATE
-from pacbench.receipt_costs import request_record, retained_metadata
+from pacbench.receipt_costs import request_records, retained_metadata, summarize_records
 from pacbench.receipt_costs import summarize as total
 from pacbench.workflows.evaluation_report import read_evaluation
 
@@ -345,13 +345,7 @@ def load(path):
 def phase_cost_report(calls, components):
     if len({r['id'] for r in calls}) != len(calls):
         raise ValueError('Duplicate ledger request ID')
-    # Quarantine duplicate provider identities globally, including across arms/phases.
-    owners = defaultdict(set)
-    for row in calls:
-        for identifier in request_record(row)['generation_ids']:
-            owners[identifier].add(row['id'])
-    duplicates = {k: sorted(v) for k, v in owners.items() if len(v) > 1}
-    calls = [{**r, '_duplicate_generation_id': any(r['id'] in ids for ids in duplicates.values())} for r in calls]
+    details, duplicates = request_records(calls)
     projects = {}
     attempts = []
     for component in components:
@@ -359,6 +353,9 @@ def phase_cost_report(calls, components):
         summary = load(component / 'summary.json')
         if not (component / 'repeat-1').is_dir():
             continue
+        plan = load(component / 'evaluation-plan.json') if (component / 'evaluation-plan.json').exists() else {}
+        checks = plan.get('checks')
+        expected = len(checks) if isinstance(checks, list) else None
         for arm in sorted((component / 'repeat-1').iterdir()):
             if not arm.is_dir():
                 continue
@@ -395,9 +392,6 @@ def phase_cost_report(calls, components):
             if not scores:
                 scores = [c['recovery']['score'] for r in summary.get('results', []) if r.get('provider') == provider
                     for c in r.get('checks', []) if isinstance(c.get('recovery', {}).get('score'), dict)]
-            plan = load(component / 'evaluation-plan.json') if (component / 'evaluation-plan.json').exists() else {}
-            checks = plan.get('checks')
-            expected = len(checks) if isinstance(checks, list) else None
             record['score'] = {'graded_questions': len(scores), 'total_questions': expected,
                 'initial_correct_criteria': sum(s['initial_correct'] for s in scores),
                 'graded_criteria': sum(s['max_points'] for s in scores),
@@ -405,16 +399,16 @@ def phase_cost_report(calls, components):
                 'complete': len(scores) == expected if expected is not None else None,
                 'scope': 'Persisted grades only; saved answers with pending grades remain preserved and ungraded.'}
             attempts.append(record)
-    bins = defaultdict(list)
+    bins = defaultdict(dict)
     shared = []
     unattributed = []
-    details = []
-    for row in calls:
+    dimensions = defaultdict(list)
+    for row, detail in zip(calls, details, strict=True):
         binding = projects.get(row.get('project'))
         context = row.get('dispatch_context') or {}
         observed = []
         if row.get('project') == 'pacbench-judge':
-            shared.append(row)
+            shared.append(detail)
             arm, phase, basis = None, 'judging', 'shared_judge_project'
         elif binding:
             record, role = binding
@@ -428,28 +422,25 @@ def phase_cost_report(calls, components):
                 phase, basis = 'answering_retrieval', 'recorded_driver_project'
             else:
                 phase, basis = 'provider_background_or_ambiguous', 'no_request_bound_causal_phase'
-            bins[(arm, phase)].append(row)
+            bins[arm].setdefault(phase, []).append(detail)
         else:
-            unattributed.append(row)
+            unattributed.append(detail)
             arm, phase, basis = None, 'unattributed', 'no_verified_arm_binding'
-        detail = request_record(row)
         detail.update(arm=arm, phase=phase, attribution_basis=basis, observed_window_phases=observed)
-        details.append(detail)
+        dimensions[(detail['billing_provider'], detail['upstream_provider'], detail['model'], detail['requested_endpoint'])].append(detail)
     for record in attempts:
-        record['phases'] = {phase: total(bins[(record['attempt'], phase)]) for phase in PHASES}
-        record['total'] = total(r for (attempt, _), rows in bins.items() if attempt == record['attempt'] for r in rows)
+        phases = bins.get(record['attempt'], {})
+        record['phases'] = {phase: summarize_records(phases.get(phase, [])) for phase in PHASES}
+        record['total'] = summarize_records([row for rows in phases.values() for row in rows])
         del record['_observed']
-    dimensions = defaultdict(list)
-    for row in calls:
-        r = request_record(row)
-        dimensions[(r['billing_provider'], r['upstream_provider'], r['model'], r['requested_endpoint'])].append(row)
+    overall = summarize_records(details)
     assert sum(a['total']['requests'] for a in attempts) + len(shared) + len(unattributed) == len(calls)
     return {'version': 'request-phase-costs-v2', 'attempts': attempts,
-        'shared_judging': total(shared), 'other_setup_or_unmapped': total(unattributed),
-        'all_in_scope': total(calls), 'requests': details, 'duplicate_generation_ids': duplicates,
+        'shared_judging': summarize_records(shared), 'other_setup_or_unmapped': summarize_records(unattributed),
+        'all_in_scope': overall, 'requests': details, 'duplicate_generation_ids': duplicates,
         'billing_dimensions': [dict(zip(('billing_provider', 'upstream_provider', 'model', 'requested_endpoint'), key),
-                                    totals=total(rows)) for key, rows in dimensions.items()],
-        'coverage': {'retained_request_receipts': total(calls)['actual_receipt_requests'],
+                                    totals=summarize_records(rows)) for key, rows in dimensions.items()],
+        'coverage': {'retained_request_receipts': overall['actual_receipt_requests'],
             'retained_requests': len(calls), 'lifecycle_coverage_complete': False,
             'unknowns': ['Requests absent from retained snapshots', 'Shared judging absent from supplied inputs',
                          'Unobserved deferred/native work and embeddings', 'Costs beyond recorded cutoffs'],

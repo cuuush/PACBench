@@ -30,6 +30,20 @@ def test_decimal_precision_coverage_and_display():
     assert result['actual_total_usd'] is None
 
 
+def test_phase_report_separates_measured_queue_time_from_request_duration_and_legacy_unknowns():
+    start = '2026-01-01T10:00:00+00:00'
+    end = '2026-01-01T10:00:01+00:00'
+    calls = [row('a', started=start, finished=end, admission_wait_s=3.25),
+             row('b', admission_wait_s=0), row('legacy'), row('invalid', admission_wait_s=-1)]
+    result = report(calls, [])
+    assert [r['admission_wait_s'] for r in result['requests']] == ['3.25', '0', None, None]
+    for totals in (result['all_in_scope'], result['shared_judging']):
+        assert totals['requests_with_admission_wait'] == 2
+        assert totals['observed_admission_wait_s'] == '3.25'
+        assert totals['observed_request_duration_s'] == '1.0'
+    assert result['other_setup_or_unmapped']['observed_admission_wait_s'] is None
+
+
 def test_receipt_disagreement_and_identity_conflict_remain_visible():
     a = row(cost='.02', generation_receipt_source='openrouter.generation.total_cost', generation_receipt={'id': 'gen-r', 'total_cost': '.03'})
     result = report([a], [])

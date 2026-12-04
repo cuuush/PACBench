@@ -298,6 +298,7 @@ def provision(root: Path, provider: str, model: str = "unconfigured", *,
         config.setdefault("security", {})["allow_lazy_installs"] = False
         harness._write_yaml(home / "config.yaml", config)
     env = {"HOME": str(fallback.resolve()), "PACBENCH_NO_BUILTIN_MEMORY": "1", "PACBENCH_PROVIDER_ONLY": "1",
+           "PACBENCH_CLI_GATEWAY": "1" if inference_route == 'openrouter' and not resume else "0",
            "MEMCAL_HOME": str((root / "memcal-home").resolve()),
            "MEMCAL_SRC": str(MEMCAL_SRC),
            "PACBENCH_USAGE_ROLES": json.dumps({driver_project:"hermes",memory_project:"memory_provider"}), "HERMES_ENABLE_PROJECT_PLUGINS": "0"}

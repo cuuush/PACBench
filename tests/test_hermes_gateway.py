@@ -20,6 +20,33 @@ def test_live_unknown_gateway_refuses_without_starting_or_signalling(tmp_path):
     signal.assert_not_called()
 
 
+@pytest.mark.parametrize(('module', 'enrolled', 'cli'), [
+    ('hermes_cli.main', '1', True),
+    ('hermes_cli.main', '0', False),
+    ('pacbench.gateway.observer', '1', False),
+])
+def test_failed_gateway_start_surfaces_once_in_its_launch_mode(tmp_path, module, enrolled, cli):
+    home = tmp_path / 'hermes-home'
+    home.mkdir()
+    env = {'HOME': str(tmp_path), 'HERMES_HOME': str(home),
+           'PACBENCH_CLI_GATEWAY': enrolled, 'HERMES_GATEWAY_MAX_STARTS': '5'}
+    proc = Mock(pid=4242, returncode=1)
+    proc.poll.return_value = 1
+    with patch.object(gateway.subprocess, 'Popen', return_value=proc) as start, \
+         patch.object(gateway, '_start_time', return_value=123):
+        with pytest.raises(gateway.GatewayLifecycleError, match='exited during startup'):
+            with gateway.turn_gateway(home, Path('/python'), env, cwd=tmp_path, runtime_module=module):
+                pytest.fail('Failed gateway admitted a turn')
+    start.assert_called_once()
+    cmd, = start.call_args.args
+    assert ('--idle-exit' in cmd) is cli
+    assert start.call_args.kwargs['env']['HERMES_GATEWAY_MAX_STARTS'] == ('0' if cli else '5')
+    assert env['HERMES_GATEWAY_MAX_STARTS'] == '5'
+    receipt, = (tmp_path / 'gateway-lifecycles').glob('*.json')
+    record = json.loads(receipt.read_text())
+    assert record['returncode'] == 1 and record['stopped'] is False
+
+
 def test_control_symlink_and_remote_gateway_are_refused(tmp_path):
     (tmp_path / 'gateway.lock').symlink_to(tmp_path / 'elsewhere')
     with pytest.raises(gateway.GatewayLifecycleError, match='symlinks'):

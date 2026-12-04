@@ -165,6 +165,7 @@ def provision_home(home: Path, *, provider_plugin_src: Path | None,
         from .openrouter_route import ENDPOINT
         config['provider_routing'] = {'only': [ENDPOINT]}
         config['agent']['reasoning_effort'] = 'low'
+        config['gateway'] = {'unmanaged_idle_exit_seconds': 0}  # The turn owner closes it after CLI detach.
     _write_yaml(home / "config.yaml", config)
     record["config_written"] = True
     return record

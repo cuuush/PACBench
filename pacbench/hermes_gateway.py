@@ -220,11 +220,19 @@ def turn_gateway(home: Path, python: Path, env: dict, *, cwd: Path, startup_time
         except BlockingIOError as exc:
             raise GatewayLifecycleError('Another benchmark turn owns this gateway home') from exc
         _assert_clear(home)
-        proc = subprocess.Popen([str(python), '-m', runtime_module, 'gateway', 'run', '--quiet'],
-                                env=gateway_env, cwd=str(cwd), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        command = [str(python), '-m', runtime_module, 'gateway', 'run', '--quiet']
+        cli_gateway = runtime_module == 'hermes_cli.main' and env.get('PACBENCH_CLI_GATEWAY') == '1'
+        if cli_gateway:
+            # Each turn launches once. Hermes's supervisor throttle also counts clean exits.
+            command.append('--idle-exit')
+            gateway_env = {**gateway_env, 'HERMES_GATEWAY_MAX_STARTS': '0'}
+        proc = subprocess.Popen(command, env=gateway_env, cwd=str(cwd),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         witness = {'version': 'per-turn-owned-gateway-v1', 'pid': proc.pid,
                    'start_time': _start_time(proc.pid), 'home': str(home), 'stopped': False,
                    'real_started_at':datetime.now(timezone.utc).isoformat()}
+        if cli_gateway:
+            witness['launch_mode'] = 'native-cli-v1'
         ready = False
         try:
             deadline = time.monotonic() + startup_timeout

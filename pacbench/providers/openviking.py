@@ -57,18 +57,25 @@ def native_queue_barrier(get, post, *, deadline, wait_first=False, required=(), 
             initial = initial or state
             if state == 'invalid':
                 break
-            names = {q['queue'] for q in observation['result']['status']['queues']}
+            rows = observation['result']['status']['queues']
+            names = {q['queue'] for q in rows}
             if not inventory <= names:
                 state = 'incomplete-inventory'
                 break
             inventory = names
             if state == 'ready':
                 break
+            if not any(q['queue'] != 'Semantic-Nodes' and (q['pending'] or q['in_progress']) for q in rows):
+                # No native wait endpoint for the observer-only tree counter.
+                time.sleep(min(.25, remaining()))
+                continue
         # A parent job can enqueue an embedding during the native wait's sequential
         # snapshots. Re-read the observer after each successful wait.
         completion = post('/api/v1/system/wait', {}, timeout=remaining())
         waits += 1
-        if not global_wait_complete(completion) or not inventory <= completion['result'].keys():
+        # The observer also reports Semantic-Nodes, a tree counter without its own queue.
+        native_queues = inventory - {'Semantic-Nodes'}
+        if not global_wait_complete(completion) or not native_queues <= completion['result'].keys():
             state = 'incomplete-drain'
             break
     return {'state':state, 'observation':observation, 'completion':completion, 'waits':waits,

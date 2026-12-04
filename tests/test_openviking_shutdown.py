@@ -16,7 +16,7 @@ CANCEL = b'[QueueManager] Drain timeout for SessionCommit, cancelling 1 in-fligh
 
 def snapshot(names=QUEUES, busy=False):
     rows = [{'queue':name, 'pending':0, 'in_progress':int(busy and name == 'Embedding'), 'errors':0}
-            for name in names]
+            for name in (*names, 'Semantic-Nodes')]
     return {'status':'ok', 'result':{'is_healthy':True, 'has_errors':False, 'status':{'queues':rows}}}
 
 
@@ -94,3 +94,16 @@ def test_import_preserves_required_native_wait_and_observes_new_work():
     result = native_queue_barrier(get, post, deadline=time.monotonic()+10, wait_first=True)
     assert result['state'] == 'ready' and result['waits'] == get.call_count == post.call_count == 2
     assert result['completion'] == completed() and result['observation'] == snapshot()
+
+
+def test_tree_work_reported_only_by_observer_does_not_spin(monkeypatch):
+    active = snapshot()
+    active['result']['status']['queues'][-1]['pending'] = 1
+    get = Mock(side_effect=[active, snapshot()])
+    post = Mock()
+    sleep = Mock()
+    monkeypatch.setattr('pacbench.providers.openviking.time.sleep', sleep)
+    result = native_queue_barrier(get, post, deadline=time.monotonic()+10)
+    assert result['state'] == 'ready' and result['initial_state'] == 'busy'
+    post.assert_not_called()
+    sleep.assert_called_once_with(.25)

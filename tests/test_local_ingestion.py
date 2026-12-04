@@ -4,10 +4,9 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 import pytest
 from pacbench import harness
-from provider_adapters.document_connector import byterover
 
 
 @pytest.mark.parametrize('change', [{}, {'success': False}, {'bank_id': 'different'}, {'items_count': 0}, {'var_async': True}])
@@ -59,32 +58,6 @@ def test_hindsight_does_not_fail_at_one_hundred_operations_or_miss_later_pending
     client.operations.list_operations=lambda **kw:SimpleNamespace(
         model_dump=lambda **unused:{'total':101,'operations':[]})
     assert not hindsight_operations(provider,client,'bank',time.monotonic()+10)['pagination_complete']
-
-
-@pytest.mark.parametrize('status,pending,expected', [('completed',None,True),
-    ('completed',{'count':1},True),('completed',{'count':0},True),
-    ('error',None,False),('queued',None,False)])
-@pytest.mark.parametrize('transport,model', [('muse-gateway','muse-spark-1.3-contributor'),
-                                          ('openrouter','deepseek/deepseek-v4.1-flash-1017')])
-def test_byterover_requires_completion_without_approving_retrospective_review(tmp_path,monkeypatch,status,pending,expected,transport,model):
-    monkeypatch.setenv('PACBENCH_TRANSPORT',transport)
-    config=tmp_path/'config/brv';config.mkdir(parents=True)
-    (config/'providers.json').write_text(json.dumps({'activeProvider':'openai-compatible',
-        'providers':{'openai-compatible':{'activeModel':model,'baseUrl':'http://127.0.0.1:1/v1'}}}))
-    monkeypatch.setenv('XDG_CONFIG_HOME',str(config.parent))
-    monkeypatch.setenv('OPENAI_COMPATIBLE_API_KEY','unit-test-token')
-    source=tmp_path/'source';source.mkdir();(source/'messages.txt').write_text('Unmodified source text\n')
-    arm=tmp_path/'arm';(arm/'hermes-home/byterover').mkdir(parents=True)
-    final={'command':'curate','success':status!='error','data':{'status':status}}
-    if pending:final['data']['pendingReview']=pending
-    stdout=json.dumps({'command':'curate','success':True,'data':{'status':'queued'}})+'\n'+json.dumps(final)+'\n'
-    with patch('pacbench.gateway_client.validate_route'),patch('provider_adapters.document_connector.subprocess.run') as run:
-        run.return_value=subprocess.CompletedProcess([],0,stdout,'')
-        result=byterover(source,arm,'now','now')
-    assert result['ready']==expected
-    assert len(result['events'])==2 and result['result']==(final if status!='queued' else {})
-    assert (arm/'hermes-home/byterover/imports/source/messages.txt').read_bytes()==(source/'messages.txt').read_bytes()
-    assert run.call_args.args[0]==['brv','curate','--files','imports/source/messages.txt','--format','json']
 
 
 def test_native_task_telemetry_only_captures_changed_records(tmp_path):

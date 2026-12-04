@@ -4,7 +4,6 @@ import json
 import logging
 import os
 import shutil
-import subprocess
 import sys
 import time
 from contextlib import closing, contextmanager
@@ -452,41 +451,6 @@ def openviking(source,root,at,processing_at):
                 'native_failure_log_check':failure_log,'native_model_response_check':model_responses,
                 'readiness':'All scheduled native resource and global queue processing completed, including ancestor summaries; no errors or pending work'}
     finally:p.shutdown()
-
-
-def byterover(source,root,at,processing_at):
-    from pacbench.gateway_client import validate_route
-    cfg=json.loads((Path(os.environ['XDG_CONFIG_HOME'])/'brv/providers.json').read_text())
-    active=cfg['providers'].get('openai-compatible',{})
-    expected_model = 'muse-spark-1.3-contributor'
-    if os.environ.get('PACBENCH_TRANSPORT') == 'openrouter':
-        from pacbench.openrouter_route import MODEL
-        expected_model = MODEL
-    if cfg['activeProvider']!='openai-compatible' or active.get('activeModel')!=expected_model:
-        raise ValueError('ByteRover inference must use the configured route model')
-    validate_route(active['baseUrl'],os.environ['OPENAI_COMPATIBLE_API_KEY'])
-    project=root/'hermes-home/byterover'
-    target=project/'imports'/source.name/'messages.txt';target.parent.mkdir(parents=True)
-    shutil.copyfile(source/'messages.txt',target)
-    # No curate prompt: use the CLI's documented raw-file input and its own
-    # ordinary curation. Native review is retrospective (reject restores files
-    # from backup), not a barrier to reading already-applied changes. Leave the
-    # review log unchanged; do not approve reviews or perform cloud sync.
-    p=subprocess.run(['brv','curate','--files',str(target.relative_to(project)),'--format','json'],
-        cwd=project,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=220)
-    # The real CLI emits progress plus a final JSON record, not one JSON value.
-    decoder=json.JSONDecoder();remaining=p.stdout.strip();events=[]
-    while remaining:
-        record,end=decoder.raw_decode(remaining);events.append(record)
-        remaining=remaining[end:].lstrip()
-    finals=[e for e in events if e.get('command')=='curate' and
-            e.get('data',{}).get('status') in {'completed','error','cancelled'}]
-    result=finals[-1] if finals else {}
-    return {'ready':p.returncode==0 and result.get('success') is True and
-            result.get('data',{}).get('status')=='completed',
-            'interface':'brv curate --files (no custom prompt)',
-            'result':result,'events':events,'stdout':p.stdout,'stderr':p.stderr,
-            'readiness':'Native curation completed; retrospective review log preserved without approval'}
 
 
 def upload_honcho_document(client, host, config, source, at):

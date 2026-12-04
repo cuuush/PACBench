@@ -355,6 +355,56 @@ def hindsight_operations(provider,client,bank_id,deadline):
     return {'pages':pages,'total':total,'operations':operations,'pagination_complete':complete}
 
 
+def hindsight_document_consolidation(provider, client, bank_id, document_id, deadline):
+    """Count incomplete facts for this document, including failures hidden by a completed job."""
+    import asyncio
+
+    async def counts():
+        states = ('failed', 'pending')
+        async with asyncio.timeout(max(0, deadline - time.monotonic())):
+            pages = await asyncio.gather(*(client.alist_memories(bank_id, document_id=document_id,
+                consolidation_state=state, limit=1) for state in states))
+        result = {'bank_id': bank_id, 'document_id': document_id}
+        for state, page in zip(states, pages):
+            if (page.offset != 0 or page.total < 0 or len(page.items) != min(1, page.total)
+                    or any(item.document_id != document_id for item in page.items)):
+                raise ValueError('Invalid Hindsight document consolidation inventory')
+            result[state] = page.total
+        return result
+
+    return provider._run_sync(counts())
+
+
+def wait_hindsight_document(provider, client, bank, document_id, deadline, receipt):
+    history = receipt['processing_status'] = []
+    roles = json.loads(os.environ.get('PACBENCH_USAGE_ROLES', '{}'))
+    receipt['ready'] = False
+    try:
+        while time.monotonic() < deadline:
+            page = hindsight_operations(provider, client, bank, deadline)
+            if not history or page != history[-1]:
+                history.append(page)
+            states = {row['status'] for row in page['operations']}
+            if not page['pagination_complete'] or states - {'completed', 'pending', 'processing'}:
+                receipt['reason'] = 'Native consolidation operation failed or its inventory was incomplete'
+                return receipt
+            if roles:
+                health, reason = processing_model_health(roles)
+                if reason:
+                    return {**receipt, 'model_health': health, 'reason': reason}
+            if states <= {'completed'}:
+                facts = hindsight_document_consolidation(provider, client, bank, document_id, deadline)
+                receipt['document_consolidation'] = facts
+                if facts['failed']:
+                    return {**receipt, 'reason': 'Native document facts failed consolidation'}
+                if not facts['pending']:
+                    return {**receipt, 'ready': True, 'readiness': 'Native operations and document facts completed consolidation'}
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
+    except Exception as exc:
+        return {**receipt, 'reason': 'Native consolidation evidence unavailable', 'native_error': native_error_receipt(exc)}
+    return {**receipt, 'reason': 'Native document consolidation deadline exceeded'}
+
+
 def hindsight(source,root,at,processing_at):
     from pacbench.providers import provider_module
     HindsightMemoryProvider = provider_module("hindsight").HindsightMemoryProvider
@@ -376,24 +426,7 @@ def hindsight(source,root,at,processing_at):
         if (native.get('success') is not True or native.get('bank_id') != cfg['bank_id'] or
                 native.get('items_count') != 1 or native.get('var_async') is not False):
             return {**receipt, 'ready':False, 'reason':'Native retain did not confirm one synchronous document in the target bank'}
-        # Native consolidation runs after the document retain.
-        statuses=[]
-        roles = json.loads(os.environ.get('PACBENCH_USAGE_ROLES', '{}'))
-        while True:
-            data=hindsight_operations(provider,client,cfg['bank_id'],deadline)
-            if not statuses or data!=statuses[-1]:statuses.append(data)
-            operations=data['operations']
-            pending=any(o['status'] in {'pending','processing'} for o in operations)
-            failed=not data['pagination_complete'] or any(
-                o['status'] not in {'pending','processing','completed'} for o in operations)
-            if failed or not pending or time.monotonic()>=deadline:break
-            if roles:
-                health, reason = processing_model_health(roles)
-                if reason:
-                    return {**receipt, 'ready':False, 'processing_status':statuses, 'model_health':health, 'reason':reason}
-            time.sleep(1)
-        return {**receipt,'ready':not failed and not pending,'processing_status':statuses,
-                'readiness':'Native retain and observation consolidation completion via Operations API'}
+        return wait_hindsight_document(provider, client, cfg['bank_id'], source.name, deadline, receipt)
     finally:provider.shutdown()
 
 

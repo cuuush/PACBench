@@ -377,6 +377,7 @@ finally:p.close()
                         env={**os.environ,**env,'HERMES_HOME':str(home.resolve())},
                         cwd=harness.ISOLATED_TREE,capture_output=True,text=True,timeout=startup_timeout)
     save(root/'native-bank-setup.json',{'route':'Self-hosted Hindsight native server; create_bank defaults; no starter facts',
+         'document_consolidation_protocol':'hindsight-document-facts-v1',
          'pg0_home':env.get('PG0_HOME', os.environ.get('PG0_HOME', str(Path(env['HOME']) / '.pg0'))),
          'pg0_installation_dir':env.get('PG0_INSTALLATION_DIR', os.environ.get('PG0_INSTALLATION_DIR')),
          'startup_llm_ping_enabled':env.get('HINDSIGHT_API_SKIP_LLM_VERIFICATION',

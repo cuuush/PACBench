@@ -34,7 +34,10 @@ def test_hindsight_checks_document_receipt_before_waiting_for_consolidation(tmp_
     operations = Mock(return_value=listing)
     monkeypatch.setattr(connector, 'hindsight_operations', operations)
     monkeypatch.setenv('PACBENCH_USAGE_ROLES', '{"hindsight-memory":"memory_provider"}')
-    monkeypatch.setattr(connector, 'processing_model_health', lambda _: ({'state':'stop'}, 'provider failure'))
+    health = ({'state':'stop'}, 'provider failure') if stopped else ({'state':'captured'}, '')
+    monkeypatch.setattr(connector, 'processing_model_health', lambda _: health)
+    monkeypatch.setattr(connector, 'hindsight_document_consolidation',
+                        lambda *_: {'bank_id':'bank', 'document_id':'day', 'failed':0, 'pending':0})
     receipt = connector.hindsight(source, tmp_path, 'today', 'today')
     assert receipt['ready'] is (not change and not stopped) and receipt['result'] == native
     if stopped:
@@ -42,6 +45,34 @@ def test_hindsight_checks_document_receipt_before_waiting_for_consolidation(tmp_
     assert operations.call_count == (0 if change else 1)
     assert provider._get_client().aretain.call_args.kwargs['content'] == 'One mixed transcript'
     provider.shutdown.assert_called_once()
+
+
+@pytest.mark.parametrize('failed', [False, True])
+def test_hindsight_completed_job_still_checks_the_document_facts(monkeypatch, failed):
+    import asyncio
+    import time
+    from provider_adapters import document_connector as connector
+
+    monkeypatch.delenv('PACBENCH_USAGE_ROLES', raising=False)
+    page = {'operations':[{'id':'job', 'status':'completed'}], 'pagination_complete':True}
+    monkeypatch.setattr(connector, 'hindsight_operations', lambda *_: page)
+    sleeps = []
+    monkeypatch.setattr(connector.time, 'sleep', sleeps.append)
+    queries = []
+    async def list_memories(bank, *, document_id, consolidation_state, limit):
+        assert (bank, document_id, limit) == ('bank', 'day', 1)
+        queries.append(consolidation_state)
+        present = failed if consolidation_state == 'failed' else not sleeps
+        items = [SimpleNamespace(document_id='day')] if present else []
+        return SimpleNamespace(total=len(items), items=items, offset=0)
+
+    receipt = connector.wait_hindsight_document(SimpleNamespace(_run_sync=asyncio.run),
+        SimpleNamespace(alist_memories=list_memories), 'bank', 'day', time.monotonic()+5, {'result':'accepted'})
+    assert receipt['result'] == 'accepted' and receipt['processing_status'] == [page]
+    assert receipt['ready'] is not failed
+    assert receipt['document_consolidation']['failed'] == int(failed)
+    assert len(sleeps) == (0 if failed else 1)
+    assert queries == ['failed', 'pending'] * (1 if failed else 2)
 
 
 def test_hindsight_does_not_fail_at_one_hundred_operations_or_miss_later_pending_work():

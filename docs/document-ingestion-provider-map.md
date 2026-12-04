@@ -41,6 +41,10 @@ trials or hosted alternative are part of the lineup.
 
 Every connector uses the same frozen public message records. Daily document v3 is a readable chronological transcript: conversation/channel, roster and subject headers, written times, senders, ownership and every original body, including email quotes. Different delivery/capture times remain visible. Full canonical records and IDs remain in `messages.json` for audits and native fixtures; repetitive machine IDs and identical metadata do not inflate the LLM's text. v1/v2 JSON documents retain their original audit rules. No messages are selected, summarized or extracted by the connector.
 
+Hindsight can mark its consolidation job completed after individual facts fail.
+The import receipt records native counts of pending and failed facts for that
+document. Both counts must reach zero before PACBench admits recall.
+
 New direct OpenRouter runs require `native-question-v2`: send the authored
 question verbatim and add no PACBench text to Hermes's user or system prompts.
 The scenario date comes from Hermes's native clock seam. An HTTP-boundary

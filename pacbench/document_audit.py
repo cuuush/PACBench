@@ -148,6 +148,9 @@ def audit_ingestion(root, arm, messages, summary, *, import_only=False, sources=
     zone = summary['process_timezone'] or 'America/New_York'
     honcho_work={};honcho_rosters={};cognee_prior=[]
     ingestion_windows = {}
+    hindsight_setup = arm / 'native-bank-setup.json'
+    fact_protocol = (json.loads(hindsight_setup.read_bytes()).get('document_consolidation_protocol')
+                     if arm.name == 'hindsight' and hindsight_setup.is_file() else None)
     for day, at, batch, ids, text, meta in releases:
         source = root/'sources'/day
         record=json.loads((arm/'ingestion'/f'{day}.json').read_text())
@@ -168,6 +171,14 @@ def audit_ingestion(root, arm, messages, summary, *, import_only=False, sources=
             and record.get('returncode')==1 and record.get('result',{}).get('queue_cleanup_evidence',{}).get('protocol')=='honcho-enrolled-queue-success-cleanup-v1')
         check(record['ready'] is True and record['state']=='ready' and (record.get('returncode')==0 or recovered_honcho),'native processing did not complete')
         check(record['processing_at']==processing_at(at,arm.name,summary['process_timezone'] or 'America/New_York',version=version),'native processing clock mismatch')
+        if arm.name == 'hindsight' and (fact_protocol or 'document_consolidation' in record.get('result', {})):
+            native = record.get('result', {})
+            bank = native.get('result', {}).get('bank_id')
+            facts = native.get('document_consolidation') or {}
+            check(fact_protocol == 'hindsight-document-facts-v1' and bool(bank) and
+                  facts == {'bank_id':bank, 'document_id':day, 'failed':0, 'pending':0}
+                  and type(facts['failed']) is int and type(facts['pending']) is int,
+                  'Hindsight fact consolidation is unproven for the submitted document')
         if arm.name=='honcho':
             membership = summary.get('provider_membership_protocols',{}).get('honcho')
             if membership is not None:

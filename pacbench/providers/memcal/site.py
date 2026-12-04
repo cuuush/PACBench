@@ -83,7 +83,7 @@ def _pin():
     except Exception:
         raise MemCalSiteError('Reviewed MemCal checkout and its importable stock package are required') from None
     if (pin['revision'] != revision or not package or not package.origin
-            or Path(package.origin).resolve() != Path(pin['source']) / 'memcal' / '__init__.py'):
+            or Path(package.origin).resolve() != Path(pin['source']).resolve() / 'memcal' / '__init__.py'):
         raise MemCalSiteError('MemCal import differs from the selected Week checkout')
     return pin
 

@@ -14,11 +14,12 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
-from pacbench.evidence_store import read_evaluation, save
+from pacbench.evidence_store import save
 from pacbench.gateway.observer import PROTOCOL
 from pacbench.providers import HERMES_TOOLS, validate_native_deployment
 from pacbench.workflows.native import receipt_lineage
 from pacbench.workflows.progress import process_identity
+from pacbench.workflows.evaluation_report import read_evaluation
 
 
 def uri_rows(client, root):

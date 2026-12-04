@@ -387,9 +387,9 @@ def openviking(source,root,at,processing_at):
     from pacbench.gateway_client import validate_route
     cfg=json.loads((root/'ov.conf').read_text())
     validate_route(cfg['vlm']['api_base'],cfg['vlm']['api_key'])
-    from pacbench.usage import snapshot
+    from pacbench.usage import activity_snapshot
     roles = json.loads(os.environ.get('PACBENCH_USAGE_ROLES', '{}'))
-    before = snapshot(roles)
+    before = activity_snapshot(roles)
     previous = {row['id'] for row in before['calls'] if row.get('role') == 'memory_provider'}
     clean_start = before['state'] == 'captured' and all(
         row.get('finished') for row in before['calls'] if row.get('role') == 'memory_provider')
@@ -438,7 +438,7 @@ def openviking(source,root,at,processing_at):
             artifacts=openviking_generated_artifacts(cfg['storage']['workspace'])
             from pacbench.providers.openviking import openviking_failure_log, openviking_response_evidence
             failure_log=openviking_failure_log(root/'openviking-server.log')
-            after = snapshot(roles)
+            after = activity_snapshot(roles, before)
             if clean_start and after['state'] == 'captured':
                 rows = [row for row in after['calls'] if row.get('role') == 'memory_provider'
                         and row['id'] not in previous]
@@ -666,7 +666,7 @@ def wait_honcho_sessions(sessions,roles,minimum_work=None,*,batch_grace_s=0,read
     # workspace queue empty. Keep native processing unchanged.
     statuses=[];started=time.monotonic();last_progress=started
     done=False;reason='';health={}
-    from pacbench.usage import provider_model_health, snapshot
+    from pacbench.usage import activity_snapshot, provider_model_health
     from pacbench.process_cleanup import check_stop
     previous=None;last_error_check=None;previous_errors=[]
     while True:
@@ -691,7 +691,7 @@ def wait_honcho_sessions(sessions,roles,minimum_work=None,*,batch_grace_s=0,read
             if failures:
                 done=False;reason='Native Honcho submitted-source work failed; public completion counts include errors';break
         if roles:
-            capture=snapshot(roles)
+            capture=activity_snapshot(roles)
             health=provider_model_health(capture)
             if health['state']=='stop':
                 done=False;reason=health['reason'];break
@@ -735,7 +735,7 @@ def supermemory(source,root,at,processing_at):
                 'delivery_options':{'dreaming':delivery['dreaming']}}
     from pacbench.workflows.delivery import PROCESSING_TIMEOUT_S
     from pacbench.gateway_client import require_live_cost_boundary
-    from pacbench.usage import snapshot,provider_model_health
+    from pacbench.usage import activity_snapshot, provider_model_health
     roles=json.loads(os.environ.get('PACBENCH_USAGE_ROLES','{}'))
     statuses=[];status_read_failures=[];observation_timeout=min(PROCESSING_TIMEOUT_S-30,300);deadline=time.monotonic()+observation_timeout
     ready=False;reason='Native memory processing deadline exceeded';failure=None
@@ -760,7 +760,7 @@ def supermemory(source,root,at,processing_at):
         state=status.get('status')
         dreaming=status.get('dreaming_status',status.get('dreamingStatus'))
         if roles:
-            health=provider_model_health(snapshot(roles))
+            health=provider_model_health(activity_snapshot(roles))
             if health['state']=='stop':reason=health['reason'];break
             try:require_live_cost_boundary()
             except RuntimeError as exc:reason=str(exc);break

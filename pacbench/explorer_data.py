@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from pacbench.corpus.sources import bundle_hash, messages_for
 
-from .evidence_store import read_evaluation
+from .workflows.evaluation_report import read_evaluation
 from .model_calls import public_record
 
 

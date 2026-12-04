@@ -11,12 +11,11 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from pacbench.evidence_store import read_evaluation, save
+from pacbench.evidence_store import save
 from pacbench.gateway_client import STATE
 from pacbench.receipt_costs import request_record, retained_metadata
 from pacbench.receipt_costs import summarize as total
-
-from .gateway_client import STATE
+from pacbench.workflows.evaluation_report import read_evaluation
 
 
 def snapshot(roles, state=STATE, *, nonblocking=False, query_window=None):
@@ -32,7 +31,7 @@ def snapshot(roles, state=STATE, *, nonblocking=False, query_window=None):
         if query_window == 'start':
             params['cursor'] = 'start'
         elif isinstance(query_window, dict) and 'cursor' in query_window:
-            params.update(cursor=query_window['cursor'], pending=[call['id'] for call in query_window['calls']])
+            params.update(cursor=query_window['cursor'], pending=[call['id'] for call in query_window['calls'] if not call.get('finished')])
         query = urlencode(params, doseq=True)
         request = urllib.request.Request(base.split('/p/', 1)[0] + '/usage?' + query,
                                          headers={'Authorization': 'Bearer ' + token})
@@ -236,10 +235,11 @@ def refresh_window(capture, latest):
             'settlement_observed_at':latest.get('at')}
 
 
-def turn_snapshot(roles, previous='start'):
+def activity_snapshot(roles, previous='start', **options):
+    """Observe outstanding or failed calls, then new calls and late settlements."""
     if os.environ.get('PACBENCH_TRANSPORT') == 'openrouter':
-        return snapshot(roles, query_window=previous)
-    return snapshot(roles)
+        options['query_window'] = previous
+    return snapshot(roles, **options)
 
 
 def tracked_turn(run_turn, prompt, *, usage_path, **kwargs):
@@ -249,13 +249,13 @@ def tracked_turn(run_turn, prompt, *, usage_path, **kwargs):
         # Hermes counters are session-cumulative, so preserve them as such
         # rather than attributing their totals to this individual turn.
         roles = json.loads((kwargs.get('extra_env') or {}).get('PACBENCH_USAGE_ROLES', '{}'))
-        before = turn_snapshot(roles) if roles else None
+        before = activity_snapshot(roles) if roles else None
         result = None
         try:
             result = run_turn(prompt, **kwargs)
             return result
         finally:
-            provider_window = (window(before, turn_snapshot(roles, before)) if roles else
+            provider_window = (window(before, activity_snapshot(roles, before)) if roles else
                                {'state': 'unavailable', 'reason': 'No provider gateway project mapping'})
             capture = {
                 'provider_gateway_window': provider_window,
@@ -271,11 +271,11 @@ def tracked_turn(run_turn, prompt, *, usage_path, **kwargs):
             }
             save(usage_path, capture)
     roles = json.loads((kwargs.get('extra_env') or {}).get('PACBENCH_USAGE_ROLES','{}'))
-    before = turn_snapshot(roles)
+    before = activity_snapshot(roles)
     try:
         result=run_turn(prompt, **kwargs)
     finally:
-        capture=window(before, turn_snapshot(roles, before))
+        capture=window(before, activity_snapshot(roles, before))
         capture['path_attribution_version']='native-completion-v1'
         save(usage_path,capture)
     attribute_provider_paths(result,capture)

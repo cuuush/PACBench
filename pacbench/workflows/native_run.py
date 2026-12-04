@@ -16,7 +16,7 @@ from pathlib import Path
 
 from pacbench import harness
 from pacbench.context_isolation import judge_question
-from pacbench.evidence_store import read_evaluation, save
+from pacbench.evidence_store import save
 from pacbench.gateway_client import (
     ModelAccessBlocked,
     SpendingBlocked,
@@ -45,6 +45,7 @@ from pacbench.workflows.turn_evidence import (
     fresh_state,
     session_key,
 )
+from pacbench.workflows.evaluation_report import read_evaluation
 
 
 def next_checkpoint(rows, at):
@@ -63,10 +64,10 @@ def copy_prepared_files(source, output):
 
 
 def check_provider_health(root, env):
-    from pacbench.usage import provider_model_health, snapshot
+    from pacbench.usage import activity_snapshot, provider_model_health
 
     require_live_cost_boundary()
-    health = provider_model_health(snapshot(json.loads(env['PACBENCH_USAGE_ROLES'])))
+    health = provider_model_health(activity_snapshot(json.loads(env['PACBENCH_USAGE_ROLES'])))
     save(root / 'provider-model-health.json', health)
     if health['state'] == 'stop':
         raise RuntimeError(health['reason'])

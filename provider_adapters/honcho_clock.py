@@ -297,7 +297,7 @@ def benchmark_overhead(root, roles):
     running while suspended; no active observed native work is paused here.
     """
     clock, config = load(root)
-    from pacbench.usage import snapshot as cost_snapshot
+    from pacbench.usage import activity_snapshot as cost_snapshot
     stack = ExitStack(); database_paused = False; frozen = None
     unexcluded_reason = None; running_started = None; running_provider = None
     running_offset = None; running_db = None; pause_failure = None
@@ -479,7 +479,7 @@ def before_turn(root, at, env, *, question_deadline=None):
         check_stop(env.get('PACBENCH_STOP_FILE'))
         require_live_cost_boundary()
         if env.get('PACBENCH_USAGE_ROLES'):
-            from pacbench.usage import snapshot as cost_snapshot, provider_model_health
+            from pacbench.usage import activity_snapshot as cost_snapshot, provider_model_health
             health = provider_model_health(cost_snapshot(json.loads(env['PACBENCH_USAGE_ROLES'])))
             if health.get('state') == 'stop':
                 raise RuntimeError(health['reason'])
@@ -544,7 +544,7 @@ def wait_for_batch(root, acknowledgments, roles):
     """Witness every message, let native age eligibility fire, preserve defaults."""
     from pacbench.gateway_client import require_live_cost_boundary
     from pacbench.process_cleanup import check_stop
-    from pacbench.usage import provider_model_health, snapshot as cost_snapshot
+    from pacbench.usage import provider_model_health, activity_snapshot as cost_snapshot
     expected = {m['id'] for ack in acknowledgments for m in ack['messages']}
     sessions={ack['session_id'] for ack in acknowledgments}
     observers = {ack['observer']['peer_id'] for ack in acknowledgments}

@@ -162,7 +162,8 @@ def test_independent_grade_overlaps_next_native_turn_and_preserves_history(tmp_p
 
 
 def test_live_evaluation_survives_interruption_without_rewriting_prior_turns(tmp_path):
-    from pacbench.evidence_store import read_evaluation, save
+    from pacbench.evidence_store import save
+    from pacbench.workflows.evaluation_report import read_evaluation
     from pacbench.workflows.native_run import run_checks
     from tests.test_evaluation import checkpoints, correct_judge
     from tests.test_week import runner_result
@@ -195,7 +196,7 @@ def test_openrouter_turn_window_keeps_new_and_late_calls_in_project(tmp_path, mo
     from pacbench.openrouter_proxy import make_server
     from pacbench.openrouter_route import MODEL
     from pacbench.run_budget import Budget
-    from pacbench.usage import turn_snapshot, window
+    from pacbench.usage import activity_snapshot, provider_model_health, window
 
     budget = Budget(tmp_path/'calls.sqlite3', cap='1', context_tokens=100,
                     prompt_per_million='1', completion_per_million='2', max_completion_tokens=50)
@@ -220,7 +221,7 @@ def test_openrouter_turn_window_keeps_new_and_late_calls_in_project(tmp_path, mo
             try:
                 assert accepted.wait(5)
                 roles = {'memory':'memory_provider'}
-                before = turn_snapshot(roles)
+                before = activity_snapshot(roles)
                 older, = before['calls']
                 assert older['finished'] is None
                 budget.request('different', body, completed)
@@ -228,13 +229,18 @@ def test_openrouter_turn_window_keeps_new_and_late_calls_in_project(tmp_path, mo
             finally:
                 finish.set()
             background_request.result()
-        after = turn_snapshot(roles, before)
+        after = activity_snapshot(roles, before)
         assert len(after['calls']) == 2
         delta = window(before, after)
         later, = delta['model_calls']
         assert later['id'] != older['id']
         assert [r['id'] for r in delta['late_settlements']] == [older['id']]
         assert len(budget.snapshot()) == 4
+        for _ in range(3):
+            budget.request('memory', body, lambda _: (422, b'{}'))
+        problems = activity_snapshot(roles)
+        assert len(problems['calls']) == 3
+        assert provider_model_health(problems)['state'] == 'stop'
     finally:
         server.shutdown()
         server.server_close()

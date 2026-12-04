@@ -48,3 +48,18 @@ def test_honcho_does_not_carry_spark_output_allowance_to_deepseek():
     spark = honcho_local.child_environment(
         {'DERIVER_MODEL_CONFIG__MAX_OUTPUT_TOKENS': '8192'}, {}, {}, 'spark')
     assert spark['DERIVER_MODEL_CONFIG__MAX_OUTPUT_TOKENS'] == '8192'
+
+
+def test_document_deriver_leaves_room_for_structured_output(tmp_path):
+    from pacbench.openrouter_route import PROFILES
+    from pacbench.providers.provision import openrouter_provider_plan
+    config = openrouter_provider_plan('honcho', tmp_path)['native_settings']
+    deriver = json.loads(config['DERIVER_MODEL_CONFIG'])
+    if MODEL == PROFILES['deepseek-flex']['model']:
+        assert deriver['thinking_effort'] == 'low' and deriver['max_output_tokens'] == 16384
+        child = honcho_local.child_environment({'DERIVER_MODEL_CONFIG__THINKING_EFFORT':'high'}, {}, config, MODEL)
+        assert 'DERIVER_MODEL_CONFIG__THINKING_EFFORT' not in child
+    summary = json.loads(config['SUMMARY_MODEL_CONFIG'])
+    assert 'thinking_effort' not in summary and 'max_output_tokens' not in summary
+    historical = honcho_local.plan_config(tmp_path, 'spark', BASE, KEY, db_port=5432, document=True)
+    assert 'max_output_tokens' not in json.loads(historical['DERIVER_MODEL_CONFIG'])

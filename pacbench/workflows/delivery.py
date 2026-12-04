@@ -20,7 +20,7 @@ from pathlib import Path
 from pacbench import harness
 from pacbench.evidence_store import save
 from pacbench.providers import eligibility
-from pacbench.usage import snapshot, window
+from pacbench.usage import activity_snapshot, window
 from pacbench.workflows import source_plan as source_plan
 
 
@@ -260,7 +260,7 @@ def ingest_day(provider, source, root, env, at, timezone, *, timeout_s=None):
     native_at=source_plan.processing_at(at,provider,timezone)
     child_env=harness.turn_env(native_at,root/'hermes-home','',env)
     roles=json.loads(env['PACBENCH_USAGE_ROLES'])
-    before=snapshot(roles)
+    before=activity_snapshot(roles)
     started=time.monotonic()
     record={'version':source_plan.VERSION,'provider':provider,'at':at,'processing_at':native_at,
             'processing_timeout_s':timeout_s,
@@ -316,7 +316,7 @@ def ingest_day(provider, source, root, env, at, timezone, *, timeout_s=None):
         else:record['reason']=f'{type(exc).__name__}: {exc}'
     finally:
         record['latency_s']=round(time.monotonic()-started,2)
-        record['usage']=window(before,snapshot(roles))
+        record['usage']=window(before,activity_snapshot(roles, before))
         if provider=='honcho':
             journal=root/'ingestion-delivery'/source.name/'index.json'
             if journal.exists():

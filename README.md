@@ -16,7 +16,9 @@ python3 -m pacbench run pizza-week --plan
 ```
 
 Expect 80 messages across six source days, 17 questions and 52 grading criteria
-per provider. The plan prints the path to its `summary.json`.
+per provider. All 80 messages are visible before the first question, so each
+document integration imports one transcript. MemCal uses its native Messages and
+email readers. The plan prints the path to its `summary.json`.
 
 To run all nine providers, use a Linux x86-64 machine with Docker running,
 uv, Node.js 22.21 or newer, and the system build tools. Setup downloads several
@@ -38,6 +40,11 @@ Read `summary.json` for provider outcomes and `repeat-1/` for individual
 trials. Use `--providers memcal mem0` to run a subset or `--output PATH` to
 choose a new destination. Keep the sibling `<output>.openrouter-private/` directory
 with your local run if you need its spending records.
+
+Providers run concurrently. The spending ledger records how long each hosted
+request waited for budget admission. While a provider is running, its
+`evaluation.json` lists the question order and `turns/<id>/status.json` records
+each outcome. The finished evaluation contains the full ordered results.
 
 ## Run a new scenario
 

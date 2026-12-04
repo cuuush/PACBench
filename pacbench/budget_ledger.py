@@ -8,6 +8,12 @@ from pathlib import Path
 import sqlite3
 
 
+# Completed, settled successes never change and cannot trip provider health.
+ACTIVE_OR_FAILED = ("json_extract(data, '$.finished') IS NULL OR "
+                    "json_extract(data, '$.state') IS NOT 'settled' OR "
+                    "json_extract(data, '$.http_status') IN (400,422,429)")
+
+
 class Ledger:
     def __init__(self, path, config, *, new_run):
         self.path = Path(path)
@@ -37,8 +43,7 @@ class Ledger:
                            'finished TEXT NOT NULL, stopped TEXT, auth_blocked INTEGER NOT NULL)')
                 db.execute('CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, project TEXT NOT NULL, data TEXT NOT NULL)')
                 db.execute('CREATE INDEX IF NOT EXISTS calls_by_project ON calls(project)')
-                db.execute("CREATE INDEX IF NOT EXISTS open_calls ON calls(project) "
-                           "WHERE json_extract(data, '$.finished') IS NULL")
+                db.execute('CREATE INDEX IF NOT EXISTS active_or_failed ON calls(project) WHERE ' + ACTIVE_OR_FAILED)
                 current = db.execute('SELECT config FROM run').fetchone()
                 if current is None:
                     if not created and self.json_path is None:
@@ -89,7 +94,7 @@ class Ledger:
                 args.extend(projects)
             if cursor == 'start':
                 capture['cursor'] = db.execute('SELECT COALESCE(MAX(rowid),0) FROM calls').fetchone()[0]
-                clauses.append("json_extract(data, '$.finished') IS NULL")
+                clauses.append('(' + ACTIVE_OR_FAILED + ')')
             elif cursor is not None:
                 after = int(cursor)
                 if not 0 <= after < 2**63:

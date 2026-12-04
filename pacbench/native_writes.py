@@ -142,8 +142,8 @@ def ensure_ready(provider,row,checks,context,root,env,directory):
         from pacbench.workflows.delivery import PROCESSING_TIMEOUT_S
         if provider=='honcho':
             PROCESSING_TIMEOUT_S+=json.loads((root/'native-processing-settings.json').read_text())['deriver']['REPRESENTATION_BATCH_MAX_AGE_SECONDS']
-        from .usage import snapshot, window
-        roles=json.loads(env.get('PACBENCH_USAGE_ROLES','{}'));before=snapshot(roles)
+        from .usage import activity_snapshot, window
+        roles=json.loads(env.get('PACBENCH_USAGE_ROLES','{}'));before=activity_snapshot(roles)
         worker='import sys;sys.path.insert(0,sys.argv[1]);from pacbench.native_writes import worker;worker(sys.argv[2:])'
         started=time.monotonic()
         try:p=subprocess.run([str(harness.ISOLATED_BIN.parent/'python'),'-c',worker,str(harness.REPO),
@@ -156,7 +156,7 @@ def ensure_ready(provider,row,checks,context,root,env,directory):
         record={'version':version,'binding':binding,'dependencies':[r['id'] for r in required],
                 'inputs':inputs,'turn_hashes':hashes,'latency_s':round(time.monotonic()-started,2),
                 'state':'ready' if observed.get('ready') is True else 'unavailable','observed':observed,
-                'usage':window(before,snapshot(roles))}
+                'usage':window(before,activity_snapshot(roles, before))}
         save(cached,record)
     save(directory/'write-readiness.json',record)
     if not ready_proof(record,bound):raise RuntimeError('Accepted native writes are not ready; inspect write-readiness.json')
@@ -555,11 +555,11 @@ def worker(args):
                 witnesses=witnesses)
         else:raise ValueError('Unverified native write observer')
         from .gateway_client import require_live_cost_boundary
-        from .usage import provider_model_health, snapshot
+        from .usage import activity_snapshot, provider_model_health
         roles=json.loads(os.environ['PACBENCH_USAGE_ROLES']);deadline=time.monotonic()+timeout
         while True:
             require_live_cost_boundary()
-            if provider_model_health(snapshot(roles))['state']=='stop':raise RuntimeError('Native model execution/cost barrier')
+            if provider_model_health(activity_snapshot(roles))['state']=='stop':raise RuntimeError('Native model execution/cost barrier')
             states=observe()
             if not snapshots or states!=snapshots[-1]:snapshots.append(states)
             done,failed=complete(provider,states)

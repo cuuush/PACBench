@@ -138,7 +138,7 @@ def test_openviking_resource_ready_waits_for_background_global_completion(
     if call_state == 'wrong-role':
         current['role'] = 'hermes'
     captures = iter([[prior], [prior] if call_state == 'old-only' else [prior, current]])
-    monkeypatch.setattr('pacbench.usage.snapshot', lambda roles: {'state': 'captured', 'calls': next(captures)})
+    monkeypatch.setattr('pacbench.usage.activity_snapshot', lambda roles, previous=None: {'state': 'captured', 'calls': next(captures)})
     stages=[]
     class Client:
         def upload_temp_file(self,path):return 'native-upload'
@@ -359,7 +359,7 @@ def test_failed_native_processing_keeps_structured_evidence(tmp_path,monkeypatch
     failure={'ready':False,'processing':{'errors':['native extraction failed']}}
     monkeypatch.setattr(module.subprocess,'run',lambda *a,**kw:
         subprocess.CompletedProcess(a[0],1,json.dumps(failure)+'\n','failure diagnostic'))
-    monkeypatch.setattr(module,'snapshot',lambda roles:{'state':'captured','at':'now','calls':[]})
+    monkeypatch.setattr(module,'activity_snapshot',lambda roles, previous=None:{'state':'captured','at':'now','calls':[]})
     record=module.ingest_day(provider,source,tmp_path/'arm',{'PACBENCH_USAGE_ROLES':'{}'},
                              schedule[0]['at'],'America/New_York')
     assert record['state']=='failed' and record['ready'] is False

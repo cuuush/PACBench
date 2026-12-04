@@ -132,10 +132,15 @@ def verify_persisted_messages(acknowledgments,actual):
 
 
 
-def plan_config(root, model, base, key, *, db_port):
+def plan_config(root, model, base, key, *, db_port, document=False):
     """Build Honcho native environment overrides without launching services."""
     source=Path(__file__).resolve().parents[1]/'vendor/honcho-local'
     config={'transport':'openai','model':model,'overrides':{'base_url':base,'api_key_env':'PACBENCH_MEMORY_API_KEY'}}
+    from pacbench.openrouter_route import PROFILES
+    # A full mixed document exhausted all 2,500 default tokens on reasoning in
+    # three consecutive native retries, leaving no JSON for the deriver.
+    deriver = ({**config, 'thinking_effort': 'low', 'max_output_tokens': 16384}
+               if document and model == PROFILES['deepseek-flex']['model'] else config)
     return {'PYTHONPATH':os.pathsep.join((str(source), str(source.parents[1]))), 'HONCHO_CONFIG_TOML_DISABLED':'1',
         'DB_CONNECTION_URI':f'postgresql+psycopg://postgres:postgres@127.0.0.1:{db_port}/postgres',
         'AUTH_USE_AUTH':'false','CACHE_ENABLED':'false','SENTRY_ENABLED':'false','TELEMETRY_ENABLED':'false',
@@ -143,7 +148,7 @@ def plan_config(root, model, base, key, *, db_port):
         'COLLECT_METRICS_LOCAL':'true','LOCAL_METRICS_FILE':str(root/'honcho-model-metrics.jsonl'),
         'REASONING_TRACES_FILE':str(root/'honcho-reasoning-traces.jsonl'),
         'DERIVER_POLLING_STARTUP_JITTER_SECONDS': '0', 'DERIVER_POLLING_SLEEP_MAX_INTERVAL_SECONDS': '2',
-        'DERIVER_MODEL_CONFIG':json.dumps(config),'SUMMARY_MODEL_CONFIG':json.dumps(config),
+        'DERIVER_MODEL_CONFIG':json.dumps(deriver),'SUMMARY_MODEL_CONFIG':json.dumps(config),
         'DREAM_DEDUCTION_MODEL_CONFIG':json.dumps(config),'DREAM_INDUCTION_MODEL_CONFIG':json.dumps(config),
         'DIALECTIC_LEVELS':json.dumps({level:{'MODEL_CONFIG':config} for level in ('minimal','low','medium','high','max')}),
         'EMBEDDING_VECTOR_DIMENSIONS':'768',
@@ -158,6 +163,8 @@ def child_environment(inherited, env, overrides, model):
     from pacbench.openrouter_route import MODEL as OPENROUTER_MODEL
     if model == OPENROUTER_MODEL:
         child.pop('DERIVER_MODEL_CONFIG__MAX_OUTPUT_TOKENS', None)
+        if 'thinking_effort' in json.loads(overrides.get('DERIVER_MODEL_CONFIG', '{}')):
+            child.pop('DERIVER_MODEL_CONFIG__THINKING_EFFORT', None)
     return child
 
 def start(root,env,model,base,key,*,resume=False,simulated_at=None,checkpoint=None,daily_documents=False,
@@ -246,7 +253,9 @@ def start(root,env,model,base,key,*,resume=False,simulated_at=None,checkpoint=No
             'label_root':os.environ.get('PACBENCH_IMPORT_ROOT',str(root.resolve())),
             'preserve_data_on_stop':True})
     if proc.returncode:raise RuntimeError('Honcho local database startup failed: '+proc.stderr)
-    child=child_environment(os.environ,env,plan_config(root,model,base,key,db_port=db_port),model)
+    document = previous.get('source_layout') == 'document' if resume else env.get('PACBENCH_HONCHO_SOURCE') == 'document'
+    overrides = plan_config(root, model, base, key, db_port=db_port, document=document)
+    child = child_environment(os.environ, env, overrides, model)
     for k in ('LLM_ANTHROPIC_API_KEY','LLM_GEMINI_API_KEY','ANTHROPIC_API_KEY','GEMINI_API_KEY'):
         child.pop(k,None)
     # Preserve native batching and global limits. Explicit documented per-model
@@ -392,6 +401,7 @@ print(json.dumps({'native_defaults_verified':deriver_limit is None and deriver_t
          'endpoint':endpoint,'health':health,'startup':startup,'models':model,
          'embedding':'local Ollama nomic-embed-text','starter_facts':False,
          'hermes_session_strategy':'per-session', 'recall_sync':True,
+         'source_layout': 'document' if document else 'messages',
          'deriver_polling_max_interval_s':2, 'deriver_startup_jitter_s':0,
          'processing':processing,'processing_option':('Unmodified native batching and output defaults'
              if processing['native_defaults_verified'] else

@@ -65,6 +65,8 @@ def openrouter_provider_plan(provider: str, root: Path) -> dict:
     if provider in _NATIVE_SERVICES:
         service = _NATIVE_SERVICES[provider]
         options = {service.plan_port: 1} if service.plan_port else {}
+        if provider == 'honcho':
+            options['document'] = True
         native = import_module(service.module).plan_config(root, MODEL, base, key, **options)
     elif provider in _CUSTOM_SETUPS:
         setup = import_module(_CUSTOM_SETUPS[provider])

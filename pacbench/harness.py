@@ -503,21 +503,22 @@ def _recover_tool_results(turn: TurnResult, state_db: Path) -> None:
     """Use Hermes's saved tool messages when stream-json clipped their output."""
     if not turn.session_id or not turn.tool_results or not state_db.exists():
         return
+    call_id = 'tool_call_id' if any('tool_call_id' in r for r in turn.tool_results) else 'NULL'
     try:
         with sqlite3.connect(f"file:{state_db}?mode=ro", uri=True) as db:
-            # A resumed session can hold years of older tool output.
             rows = db.execute(
-                "SELECT tool_name, content FROM messages WHERE session_id = ? "
+                f"SELECT tool_name, content, {call_id} FROM messages WHERE session_id = ? "
                 "AND role = 'tool' ORDER BY id DESC LIMIT ?",
                 (turn.session_id, len(turn.tool_results))).fetchall()
     except sqlite3.Error:
         return
     rows.reverse()
     if (len(rows) != len(turn.tool_results) or
-            any(name != result["tool"] or not isinstance(content, str)
-                for result, (name, content) in zip(turn.tool_results, rows))):
+            any(name != result["tool"] or not isinstance(content, str) or
+                result.get('tool_call_id', stored_id) != stored_id
+                for result, (name, content, stored_id) in zip(turn.tool_results, rows))):
         return
-    for result, (_, content) in zip(turn.tool_results, rows):
+    for result, (_, content, _) in zip(turn.tool_results, rows):
         if len(result["text"]) == 5003 and result["text"].endswith("..."):
             result["stream_preview"] = result["text"]
         result["text"] = content

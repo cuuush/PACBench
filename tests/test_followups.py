@@ -312,6 +312,25 @@ def test_resumed_turn_recovers_only_its_full_tool_results(tmp_path):
     assert t.tool_results[1]['text'] == 'new result'
 
 
+def test_same_tool_in_prior_turn_cannot_supply_current_calls_output(tmp_path):
+    import sqlite3
+    from pacbench.harness import _recover_tool_results
+
+    path = tmp_path / 'state.db'
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id, role, tool_name, content, tool_call_id)')
+        db.execute("INSERT INTO messages VALUES(1,'recall','tool','memcal_open','old document','previous')")
+    result = {'tool':'memcal_open', 'tool_call_id':'current', 'text':'stream preview', 'truncated':True}
+    current = turn(results=[result.copy()])
+    _recover_tool_results(current, path)
+    assert current.tool_results == [result]
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO messages VALUES(2,'recall','tool','memcal_open','current document','current')")
+    _recover_tool_results(current, path)
+    assert current.tool_results[0]['text'] == 'current document'
+    assert current.tool_results[0]['capture'] == 'hermes_session_db'
+
+
 def test_timeout_preserves_tool_attempts_and_errors(tmp_path, monkeypatch):
     import subprocess
     from contextlib import nullcontext

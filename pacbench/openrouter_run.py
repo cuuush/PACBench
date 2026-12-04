@@ -24,6 +24,13 @@ from .openrouter_route import (
 _PUBLIC_SESSION = ContextVar('public_openrouter_session', default=None)
 
 
+def finish_public_arm(env):
+    session = _PUBLIC_SESSION.get()
+    if session is not None:
+        budget, _ = session
+        budget.finish_projects(json.loads(env['PACBENCH_USAGE_ROLES']))
+
+
 @contextlib.contextmanager
 def public_input_trace(arm_root, env):
     session = _PUBLIC_SESSION.get()

@@ -72,7 +72,7 @@ def start(root, env, model, base, key, *, resume=False):
     def stop():
         nonlocal owned, verified, recorded
         if recorded:
-            return
+            return verified
         primary = None
 
         def failed(stage, error):
@@ -98,11 +98,14 @@ def start(root, env, model, base, key, *, resume=False):
                 stopped = cleanup(root, owner, known=owned)
             except BaseException as error:
                 failed('process_cleanup', error)
-            if stopped['state'] == 'verified-inventory-stopped' and process.poll() is None:
-                stopped['state'] = 'cleanup-unverified'
-                failed('process_group', RuntimeError('Owned Supermemory process is still running'))
             if stopped['state'] == 'verified-inventory-stopped':
-                verified = stopped
+                returncode = process.poll()
+                if returncode is None:
+                    stopped['state'] = 'cleanup-unverified'
+                    failed('process_group', RuntimeError('Owned Supermemory process is still running'))
+                else:
+                    stopped.update(pid=process.pid, returncode=returncode, forced_kill=returncode == -signal.SIGKILL)
+                    verified = stopped
         else:
             stopped = verified
 
@@ -118,6 +121,7 @@ def start(root, env, model, base, key, *, resume=False):
                 atexit.unregister(stop)
         if primary is not None:
             raise primary
+        return stopped
 
     try:
         with log_path.open('ab') as log:

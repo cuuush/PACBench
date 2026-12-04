@@ -5,9 +5,9 @@ from pacbench.run_budget import Budget
 from pacbench.openrouter_route import MODEL, ENDPOINT
 
 
-def budget(path):
+def budget(path, *, new_run=False):
     return Budget(path, cap='1', context_tokens=100, prompt_per_million='1',
-                  completion_per_million='2', max_completion_tokens=50)
+                  completion_per_million='2', max_completion_tokens=50, new_run=new_run)
 
 
 def test_route_and_settlement(tmp_path):
@@ -125,23 +125,24 @@ def test_run_owned_budget_checks_pending_settlement_before_terminal_refusal(tmp_
     assert len(b.snapshot()) == 1
 
 
-def test_shutdown_drains_inference_after_client_timeout(tmp_path):
+def test_shutdown_drains_inference_after_client_timeout(tmp_path, monkeypatch):
     import threading
     import urllib.request
     from concurrent.futures import ThreadPoolExecutor, TimeoutError
-    from pacbench.openrouter_proxy import make_server
-    b = budget(tmp_path/'ledger')
+    from pacbench import openrouter_proxy
+    b = budget(tmp_path/'ledger', new_run=True)
     entered, finish = threading.Event(), threading.Event()
-    def send(body):
+    def send(body, key, *, budget, stream_callback):
+        budget.claim_dispatch(body)
         entered.set()
         assert finish.wait(5)
         return 200, b'{"usage":{"cost":0.00001,"prompt_tokens":3,"completion_tokens":2}}'
-    server = make_server(0, 'local', 'unused', b, send=send)
-    worker = threading.Thread(target=server.serve_forever, daemon=True)
-    worker.start()
+    monkeypatch.setattr(openrouter_proxy, 'send_openrouter', send)
+    proxy = openrouter_proxy.running_proxy(b, api_key='unused')
+    access = proxy.__enter__()
     def client():
-        req = urllib.request.Request(f'http://127.0.0.1:{server.server_port}/p/test/v1/chat/completions',
-            data=json.dumps({'model':MODEL}).encode(), headers={'Authorization':'Bearer local'})
+        req = urllib.request.Request(access['url']+'/p/test/v1/chat/completions',
+            data=json.dumps({'model':MODEL}).encode(), headers={'Authorization':'Bearer '+access['token']})
         try:
             urllib.request.urlopen(req, timeout=0.1)
         except (OSError, TimeoutError):
@@ -149,8 +150,7 @@ def test_shutdown_drains_inference_after_client_timeout(tmp_path):
     with ThreadPoolExecutor(max_workers=2) as pool:
         request = pool.submit(client)
         assert entered.wait(2)
-        server.shutdown()
-        closing = pool.submit(server.server_close)
+        closing = pool.submit(proxy.__exit__, None, None, None)
         try:
             with pytest.raises(TimeoutError):
                 closing.result(timeout=0.1)
@@ -158,8 +158,64 @@ def test_shutdown_drains_inference_after_client_timeout(tmp_path):
             finish.set()
         closing.result(timeout=2)
         request.result(timeout=2)
-    worker.join(timeout=2)
     assert b.snapshot()[0]['state'] == 'settled'
+
+
+def test_closing_an_arm_cancels_its_queue_and_settles_only_its_active_requests(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from pacbench.run_budget import ProjectClosed
+
+    b = Budget(tmp_path / 'ledger', cap='0.0006', context_tokens=100, prompt_per_million='1',
+               completion_per_million='2', max_completion_tokens=50, new_run=True)
+    body = {'model': MODEL}
+    response = (200, b'{"usage":{"cost":0.00001,"prompt_tokens":3,"completion_tokens":2}}')
+    waiting = Event()
+    reserve = b._reserve
+
+    def observe(row, *args):
+        admitted = reserve(row, *args)
+        if not admitted and row['project'] == 'a-driver':
+            waiting.set()
+        return admitted
+
+    monkeypatch.setattr(b, '_reserve', observe)
+    entered, release = [Event() for _ in range(3)], [Event() for _ in range(3)]
+    def start(project, index):
+        def send(_):
+            entered[index].set()
+            assert release[index].wait(10)
+            return response
+        return b.request(project, body, send)
+
+    def unexpected(_):
+        pytest.fail('closed project reached the upstream')
+
+    with ThreadPoolExecutor(5) as pool:
+        active = [pool.submit(start, p, i) for i, p in enumerate(('a-memory', 'a-memory', 'b-memory'))]
+        try:
+            assert all(event.wait(3) for event in entered)
+            queued = pool.submit(b.request, 'a-driver', body, unexpected)
+            assert waiting.wait(3)
+            closing = pool.submit(b.finish_projects, iter(('a-driver', 'a-memory')))
+            with pytest.raises(ProjectClosed):
+                queued.result(timeout=3)
+            release[0].set()
+            active[0].result(timeout=3)
+            assert not closing.done()
+            release[1].set()
+            closing.result(timeout=3)
+            assert not active[2].done()
+            rows = b.snapshot(['a-driver', 'a-memory'])
+            assert [(r['project'], r['state'], r['accounted']) for r in rows] == [
+                ('a-memory', 'settled', '0.00001'), ('a-memory', 'settled', '0.00001')]
+            with pytest.raises(ProjectClosed):
+                b.request('a-memory', body, unexpected)
+            assert not b.health()['budget_blocked']
+            assert b.request('pacbench-judge', body, lambda _: response)[0] == 200
+        finally:
+            for event in release:
+                event.set()
 
 
 def test_refuses_model_substitution_and_over_budget(tmp_path):
@@ -206,6 +262,12 @@ def test_http_project_auth_and_health(tmp_path):
         with urllib.request.urlopen(urllib.request.Request(base + '/health', headers=headers)) as response:
             health = json.load(response)
             assert (health['model'], health['endpoint'], health['limit_usd']) == (MODEL, ENDPOINT, '1')
+        b.finish_projects(['driver'])
+        with pytest.raises(urllib.error.HTTPError) as closed:
+            urllib.request.urlopen(req)
+        assert closed.value.code == 410
+        assert json.load(closed.value)['error']['type'] == 'provider_finished'
+        assert len(b.snapshot()) == 1
     finally:
         server.shutdown()
         server.server_close()

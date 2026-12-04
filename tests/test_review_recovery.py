@@ -155,7 +155,7 @@ def test_shutdown_observation_preserves_primary_failure_and_both_cleanup_errors(
         finally:
             provider_setup.stop_arm_model_work(tmp_path)
     assert json.loads((tmp_path/'shutdown-observation.json').read_text()) == {
-        'original_error_type':'ValueError','native_hook':'failed','native_error_type':'TimeoutError',
+        'original_error_type':'ValueError','native_hook':'failed','native_error_type':'TimeoutError','cleanup_complete':False,
         'fallback_cleanup':{'state':'failed','error_type':'OSError'}}
 
 

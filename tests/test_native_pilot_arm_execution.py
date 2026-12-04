@@ -10,7 +10,7 @@ import pytest
 
 from pacbench import context_isolation as clock_context, context_isolation, providers as live_trials
 from pacbench.workflows import delivery as document_ingestion
-from pacbench import native_audit, native_writes, usage
+from pacbench import native_audit, native_writes, openrouter_run, usage
 from pacbench.workflows import native_run as native_checks
 from pacbench.workflows import native_run as native_pilot
 from pacbench.corpus import audit as preparation_audit
@@ -38,6 +38,7 @@ def test_arm_records_failure_and_releases_its_backend(tmp_path, monkeypatch, pha
                              evaluations=[(row, contract, {})] if phased else [],
                              input_hash='inputs', summary={'contract_hash': 'contract', 'bundle_hash': 'bundle'})
     events = []
+    closed = []
 
     monkeypatch.setattr(live_trials, 'require_live_trials_ready', lambda: None)
     monkeypatch.setattr(context_isolation, 'validate_recall_environment', lambda: None)
@@ -60,7 +61,7 @@ def test_arm_records_failure_and_releases_its_backend(tmp_path, monkeypatch, pha
         monkeypatch.setattr(document_ingestion, 'prepare_sources', lambda *a, **kw: [])
     monkeypatch.setattr(document_ingestion, 'record_recall_isolation', lambda *a: None)
     monkeypatch.setattr(native_audit, 'audit', lambda *_: {'state': 'pass'})
-    monkeypatch.setattr(usage, 'snapshot', lambda *_: {})
+    monkeypatch.setattr(usage, 'snapshot', lambda *_: {'closed': list(closed)})
     monkeypatch.setattr(usage, 'provider_model_health', lambda *_: {'state': 'captured'})
 
     def provision(root, provider, *_a, **_kw):
@@ -73,7 +74,7 @@ def test_arm_records_failure_and_releases_its_backend(tmp_path, monkeypatch, pha
             raise OperatorStop('operator requested stop')
         if fault == 'setup' and provider == 'memcal':
             raise OSError('provider setup failure')
-        return {'PACBENCH_USAGE_ROLES': '{}'}
+        return {'PACBENCH_USAGE_ROLES': '{}', 'name': provider}
 
     def probe(root, *_args, **_kwargs):
         if fault == 'probe' and root.name == 'memcal':
@@ -84,6 +85,13 @@ def test_arm_records_failure_and_releases_its_backend(tmp_path, monkeypatch, pha
         events.append(('shutdown', root.name))
         if fault == 'shutdown':
             raise RuntimeError('native shutdown incomplete')
+        return {'cleanup_complete': fault != 'verify'}
+
+    def finish_arm(env):
+        provider = env['name']
+        assert events[-1] == ('shutdown', provider)
+        assert not (output / 'repeat-1' / provider / 'model-usage.json').exists()
+        closed.append(provider)
 
     def checks(_rows, _context, root, _judge, _allowlist, _env, **kwargs):
         events.append(('checks', root.name))
@@ -103,6 +111,7 @@ def test_arm_records_failure_and_releases_its_backend(tmp_path, monkeypatch, pha
     monkeypatch.setattr(provider_setup, 'provision', provision)
     monkeypatch.setattr(provider_setup, 'probe', probe)
     monkeypatch.setattr(provider_setup, 'stop_arm_model_work', shutdown)
+    monkeypatch.setattr(openrouter_run, 'finish_public_arm', finish_arm)
     monkeypatch.setattr(native_pilot, 'run_checks', checks)
     monkeypatch.setattr(native_writes, 'ensure_ready', lambda *_: events.append(('watermark', 'mem0')))
     monkeypatch.setattr(native_pilot, 'tracked_turn', turn)
@@ -119,6 +128,7 @@ def test_arm_records_failure_and_releases_its_backend(tmp_path, monkeypatch, pha
         assert len(report['results']) == 1 and report['results'][0]['state'] == 'invalid'
         expected_recall = [('recall', 'memcal')] if fault == 'verify' else []
         assert events == [('provision', 'memcal'), *expected_recall, ('shutdown', 'memcal')]
+        assert not closed
         failure = report['results'][0]
         if fault == 'verify':
             assert failure['failure_phase'] == 'evaluation' and failure['reason'] == 'KeyError'
@@ -146,8 +156,9 @@ def test_arm_records_failure_and_releases_its_backend(tmp_path, monkeypatch, pha
     assert events == [('provision', 'memcal'), ('shutdown', 'memcal'), ('provision', 'mem0'),
                       *expected_recall, ('shutdown', 'mem0')]
     root = output / 'repeat-1' / 'mem0'
-    assert (root / 'pre-shutdown-model-usage.json').is_file()
-    assert (root / 'model-usage.json').is_file()
+    earlier = [] if fault == 'setup' else ['memcal']
+    assert json.loads((root / 'pre-shutdown-model-usage.json').read_text())['closed'] == earlier
+    assert json.loads((root / 'model-usage.json').read_text())['closed'] == [*earlier, 'mem0']
     assert (root / 'grade.json').is_file() is not phased
     assert (root / 'check' / 'source-state.json' if phased else root / 'source-state.json').is_file()
     if phased and fault is None:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections import Counter
 from contextlib import closing
 import json
 import math
@@ -56,6 +57,10 @@ class AuthBlocked(ValueError):
     pass
 
 
+class ProjectClosed(ValueError):
+    pass
+
+
 def _money(value):
     if isinstance(value, bool):
         raise ValueError('invalid monetary value')
@@ -104,8 +109,17 @@ class Budget:
         self._trace_lock = threading.Lock()
         self._dispatch = threading.local()
         self._settled = threading.Condition()
-        self._active = {}
+        self._active = Counter()  # Unsettled reservations by project.
+        self._closed_projects = set()
         self.ledger = Ledger(self.path, self.config, new_run=new_run)
+
+    def finish_projects(self, projects):
+        """Close admission after native shutdown and settle requests already sent for this arm."""
+        projects = frozenset(projects)
+        with self._settled:
+            self._closed_projects.update(projects)
+            self._settled.notify_all()
+            self._settled.wait_for(lambda: self._active.keys().isdisjoint(projects))
 
     @contextlib.contextmanager
     def input_trace(self, project, arm):
@@ -188,7 +202,7 @@ class Budget:
             while not self._reserve(row, request, bound, peer_ports):
                 self._settled.wait()
             row['admission_wait_s'] = round(time.monotonic() - queued, 6)
-            self._active[row['id']] = bound
+            self._active[project] += bound
         stop = None
         try:
             self._dispatch.request = request
@@ -223,10 +237,14 @@ class Budget:
                                     row['http_status'] in (401,403),
                                     json.dumps({**stop, 'observed_at': row['finished']}) if stop else None))
                 finally:
-                    del self._active[row['id']]
+                    self._active[project] -= bound
+                    if not self._active[project]:
+                        del self._active[project]
                     self._settled.notify_all()
 
     def _reserve(self, row, request, bound, peer_ports):
+        if row['project'] in self._closed_projects:
+            raise ProjectClosed('Native provider has finished')
         cap = _money(self.config['cap'])
         with self.ledger.write() as db:
             total, stop, denied = db.execute('SELECT accounted,stopped,auth_blocked FROM run').fetchone()

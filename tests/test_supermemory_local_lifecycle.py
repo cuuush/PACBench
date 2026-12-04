@@ -147,6 +147,17 @@ def test_supermemory_receipt_failure_retries_write_without_repeating_cleanup(nat
     ]
 
 
+def test_unverified_inventory_keeps_native_cleanup_available(native_service):
+    service = native_service
+    stop = service.start()
+    service.cleanup.return_value = {'state': 'cleanup-unverified'}
+    assert stop()['state'] == 'cleanup-unverified'
+    assert service.hooks == [stop]
+    service.cleanup.return_value = {'state': 'verified-inventory-stopped'}
+    assert stop()['state'] == stop()['state'] == 'verified-inventory-stopped'
+    assert not service.hooks
+
+
 def test_supermemory_escalates_only_while_direct_child_is_unreaped(native_service):
     from subprocess import TimeoutExpired
     from unittest.mock import call
@@ -160,8 +171,9 @@ def test_supermemory_escalates_only_while_direct_child_is_unreaped(native_servic
         service.process.poll.return_value = -signal.SIGKILL
 
     service.process.wait.side_effect = wait
-    stop()
-    stop()
+    proof = stop()
+    assert proof['forced_kill'] and proof['returncode'] == -signal.SIGKILL
+    assert stop() == json.loads((service.root/'native-service-stop.json').read_text()) == proof
     assert service.kill_group.call_args_list == [
         call(service.process.pid, signal.SIGTERM), call(service.process.pid, signal.SIGKILL),
     ]

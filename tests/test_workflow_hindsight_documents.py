@@ -9,6 +9,47 @@ from pacbench.providers.hindsight import HindsightAccount
 from pacbench.corpus.r2 import compile_week
 
 
+def test_hindsight_shutdown_requires_store_server_and_closed_listener():
+    import socket
+    from pacbench.providers.hindsight import _verify_native_exit
+
+    log = 'Embedded PostgreSQL stopped\nApplication shutdown complete.\nFinished server process [23]'
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        endpoint = SimpleNamespace(hostname='127.0.0.1', port=listener.getsockname()[1])
+        _verify_native_exit(log, 23, endpoint)
+        for partial in (log.split('\n', 1)[1], log.replace('23', '32')):
+            with pytest.raises(ValueError, match='did not attest'):
+                _verify_native_exit(partial, 23, endpoint)
+        listener.listen()
+        with pytest.raises(ValueError, match='listener'):
+            _verify_native_exit(log, 23, endpoint)
+
+
+def test_hindsight_wait_finishes_for_an_unreaped_grandchild():
+    import subprocess
+    import sys
+    import time
+    from pacbench.providers.hindsight import _wait_for_server_exit
+
+    script = """import os, sys
+pid = os.fork()
+if not pid:
+    os._exit(0)
+os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+print(pid, flush=True)
+sys.stdin.readline()
+os.waitpid(pid, 0)
+"""
+    with subprocess.Popen([sys.executable, '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as parent:
+        try:
+            _wait_for_server_exit(int(parent.stdout.readline()), time.monotonic()+1)
+            with pytest.raises(TimeoutError):
+                _wait_for_server_exit(parent.pid, time.monotonic())
+        finally:
+            parent.communicate(b'finish\n', timeout=3)
+
+
 def test_native_list_fast_path_checks_ordered_file_receipts_and_current_hashes():
     _, documents, _, _ = compile_week('continuing-account')
     first, second = documents[:2]

@@ -20,7 +20,7 @@ from .gateway import open_without_redirect
 from .openrouter_route import CHAT_COMPLETIONS_URL as UPSTREAM
 from .openrouter_route import MODEL
 from .receipt_costs import read_frames
-from .run_budget import AuthBlocked, Budget, BudgetRefused
+from .run_budget import AuthBlocked, Budget, BudgetRefused, ProjectClosed
 
 MAX_BODY = 16 * 1024 * 1024
 MAX_RESPONSE = 32 * 1024 * 1024
@@ -146,6 +146,8 @@ def make_server(port, token, api_key, budget, *, send=None):
                                         b'"message":"This request exceeds the PACBench run spending limit."}}')
             except AuthBlocked:
                 return self._reply(403, b'{"error":{"type":"upstream_auth_blocked"}}')
+            except ProjectClosed:
+                return self._reply(410, b'{"error":{"type":"provider_finished"}}')
             except (ValueError, TypeError, json.JSONDecodeError):
                 return self._reply(400, b'{"error":"request_or_budget_rejected"}')
             except Exception:
@@ -179,11 +181,19 @@ def running_proxy(budget, *, api_key, port=0):
     """Start loopback listener; token and upstream key stay in this process."""
     token = secrets.token_urlsafe(32)
     server = make_server(port, token, api_key, budget)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    stopping = threading.Event()
+    def serve():
+        while not stopping.is_set():
+            server.handle_request()
+
+    thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     try:
         yield {'url': f'http://127.0.0.1:{server.server_port}', 'token': token}
     finally:
-        server.shutdown()
-        server.server_close()
+        stopping.set()
+        # Wake the blocking accept; server_close then joins all admitted handlers.
+        with socket.create_connection(server.server_address):
+            pass
         thread.join()
+        server.server_close()

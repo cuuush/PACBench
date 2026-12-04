@@ -484,6 +484,7 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
                           capability={'available': False, 'reason': reason, 'tools': [], 'wiring_verified': False})
 
         needs_shutdown = collect_final_usage = False
+        env = None
         primary = None
         phase = 'setup'
         try:
@@ -569,7 +570,10 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
         finally:
             try:
                 if needs_shutdown:
-                    provider_setup.stop_arm_model_work(root)
+                    cleanup = provider_setup.stop_arm_model_work(root)
+                    if env is not None and cleanup and cleanup.get('cleanup_complete'):
+                        from pacbench.openrouter_run import finish_public_arm
+                        finish_public_arm(env)
                 if collect_final_usage:
                     from pacbench.usage import snapshot
                     save(root/'model-usage.json', snapshot(json.loads(env['PACBENCH_USAGE_ROLES'])))

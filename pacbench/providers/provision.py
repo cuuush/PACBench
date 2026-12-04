@@ -117,6 +117,7 @@ def stop_arm_model_work(root):
                   or outcome.get('native_shutdown_complete') is False or outcome.get('forced_kill') is True
                   or outcome.get('process_stopped') is False or outcome.get('returncode', 0) not in (0, -15)
                   or outcome.get('state') == 'cleanup-unverified')
+    record['cleanup_complete'] = not incomplete
     save(receipt, record)
     if incomplete and prior is None:
         if outcome.get('process_stopped') and record['fallback_cleanup']['state'] == 'returned':

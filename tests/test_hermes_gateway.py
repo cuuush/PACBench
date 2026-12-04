@@ -8,6 +8,17 @@ import pytest
 from pacbench import hermes_gateway as gateway
 
 
+def test_exited_unreaped_child_is_no_longer_live():
+    import os
+    import subprocess
+    import sys
+
+    with subprocess.Popen([sys.executable, '-c', 'pass']) as child:
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        assert not gateway._live(child.pid)
+    assert gateway._live(os.getpid())
+
+
 def test_live_unknown_gateway_refuses_without_starting_or_signalling(tmp_path):
     (tmp_path / 'gateway.lock').write_text(json.dumps({'pid': 4242}))
     with patch.object(gateway, '_live', return_value=True), \

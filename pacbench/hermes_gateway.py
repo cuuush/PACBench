@@ -31,19 +31,26 @@ def require_simulated_clock_ready(root: Path):
         raise GatewayLifecycleError('Simulated native gateway clock is not verified current protocol') from exc
 
 
+def _process_stat(pid):
+    return Path(f'/proc/{pid}/stat').read_bytes().rsplit(b')', 1)[1].split()
+
+
 def _live(pid: int) -> bool:
     try:
-        os.kill(pid, 0)
-        return True
+        try:
+            return _process_stat(pid)[0] not in {b'Z', b'X'}
+        except FileNotFoundError:
+            os.kill(pid, 0)  # A hidden proc entry can still be a live process.
+            return True
     except ProcessLookupError:
         return False
-    except PermissionError as exc:
+    except (OSError, IndexError) as exc:
         raise GatewayLifecycleError('Cannot verify gateway PID') from exc
 
 
 def _start_time(pid: int) -> int:
     try:
-        return int(Path(f'/proc/{pid}/stat').read_bytes().rsplit(b')', 1)[1].split()[19])
+        return int(_process_stat(pid)[19])
     except (OSError, IndexError, ValueError) as exc:
         raise GatewayLifecycleError('Cannot verify gateway process identity') from exc
 

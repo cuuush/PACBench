@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -178,9 +179,34 @@ class HindsightWitness:
         pass
 
 
+def _verify_native_exit(content, pid, endpoint):
+    import errno
+    import socket
+
+    for witness in ('Embedded PostgreSQL stopped', 'Application shutdown complete.', f'Finished server process [{pid}]'):
+        if witness not in content:
+            raise ValueError('Hindsight native server or database did not attest shutdown')
+    with socket.socket() as probe:
+        probe.settimeout(2)
+        if probe.connect_ex((endpoint.hostname, endpoint.port)) != errno.ECONNREFUSED:
+            raise ValueError('Hindsight native listener shutdown could not be verified')
+
+
+def _wait_for_server_exit(pid, deadline):
+    import select
+
+    try:
+        with os.fdopen(os.pidfd_open(pid), 'rb', buffering=0) as process:
+            poll = select.poll()
+            poll.register(process, select.POLLIN)
+            if not poll.poll(max(0, (deadline - time.monotonic()) * 1000)):
+                raise TimeoutError('Hindsight native process did not exit before the shutdown deadline')
+    except ProcessLookupError:
+        pass
+
+
 def shutdown_recovery_evidence(root):
     """Corroborate that the originally observed listener and its store have exited."""
-    import socket
     from urllib.parse import urlsplit
 
     import psutil
@@ -202,19 +228,12 @@ def shutdown_recovery_evidence(root):
         raise ValueError('Hindsight discrepancy was not limited to the original shutdown observation')
     logs = list((root/'fallback-home/.hindsight/profiles').glob('*.log'))
     log, = logs
-    content = log.read_text()
-    for witness in ('Embedded PostgreSQL stopped','Application shutdown complete.',f"Finished server process [{server['pid']}]"):
-        if witness not in content:
-            raise ValueError('Hindsight native server or database did not attest shutdown')
+    _verify_native_exit(log.read_text(), server['pid'], endpoint)
     try:
         if psutil.Process(server['pid']).status()!=psutil.STATUS_ZOMBIE and process_identity(server['pid'])==server:
             raise ValueError('Hindsight native server process remains active')
     except (OSError,psutil.NoSuchProcess):
         pass
-    with socket.socket() as probe:
-        probe.settimeout(2)
-        if probe.connect_ex((endpoint.hostname,endpoint.port))==0:
-            raise ValueError('Hindsight native listener remains reachable')
     return dict(state='verified-after-exit',server=server,
                 result=binding(root/'result.json'),initial=binding(root/'service-shutdown.json'),
                 daemon_log=binding(log),controller_log=binding(root.parent/'run.log'))
@@ -362,9 +381,36 @@ finally:p.close()
     env.update(HINDSIGHT_MODE='local_external',HINDSIGHT_API_URL=endpoint,
                HINDSIGHT_BANK_ID='pacbench-'+run_id,HINDSIGHT_API_KEY='')
     import atexit
-    stop_script="from hindsight_embed import get_embed_manager; get_embed_manager().stop(__import__('sys').argv[1])"
-    # Shutdown only this run-owned service, through the native manager.
-    stop = lambda:subprocess.run([str(backend_python),'-c',stop_script,'pacbench-'+run_id],
-        env={**os.environ,**env},cwd=harness.ISOLATED_TREE,capture_output=True,timeout=30)
+    profile = 'pacbench-'+run_id
+    log = Path(env['HOME']) / '.hindsight/profiles' / (profile+'.log')
+    server_pid = None
+    def stop():
+        from urllib.parse import urlsplit
+
+        script = """import sys
+from hindsight_embed import get_embed_manager
+sys.exit(0 if get_embed_manager().stop(sys.argv[1]) else 3)
+"""
+        offset = None
+        with suppress(OSError):
+            offset = log.stat().st_size
+        deadline = time.monotonic()+30
+        outcome = subprocess.run([str(backend_python), '-c', script, profile], env={**os.environ, **env},
+                                 cwd=harness.ISOLATED_TREE, capture_output=True, timeout=30)
+        if outcome.returncode == 3 and server_pid is not None and offset is not None:
+            # The manager can time out while PostgreSQL closes or while the daemon awaits reaping.
+            _wait_for_server_exit(server_pid, deadline)
+            with log.open('rb') as stream:
+                stream.seek(offset)
+                _verify_native_exit(stream.read().decode(errors='replace'), server_pid, urlsplit(endpoint))
+        else:
+            outcome.check_returncode()
+        atexit.unregister(stop)
+        return {'state': 'stopped'}
+
     atexit.register(stop)
+    with suppress(OSError), log.open('rb') as stream:
+        for line in stream:
+            if match := re.match(rb'INFO:\s+Started server process \[(\d+)\]', line):
+                server_pid = int(match[1])
     return stop

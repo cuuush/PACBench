@@ -48,7 +48,8 @@ def native_queue_barrier(get, post, *, deadline, wait_first=False, required=(), 
         return seconds
 
     observation = completion = initial = None
-    inventory = set(required)
+    required = set(required)
+    inventory = required
     waits = 0
     while True:
         if not wait_first or waits:
@@ -73,9 +74,9 @@ def native_queue_barrier(get, post, *, deadline, wait_first=False, required=(), 
         # snapshots. Re-read the observer after each successful wait.
         completion = post('/api/v1/system/wait', {}, timeout=remaining())
         waits += 1
-        # The observer also reports Semantic-Nodes, a tree counter without its own queue.
-        native_queues = inventory - {'Semantic-Nodes'}
-        if not global_wait_complete(completion) or not native_queues <= completion['result'].keys():
+        # The wait may expose fewer counters than the observer, including no tree row.
+        # Named native writes required by this caller must appear in the wait itself.
+        if not global_wait_complete(completion) or not required <= completion['result'].keys():
             state = 'incomplete-drain'
             break
     return {'state':state, 'observation':observation, 'completion':completion, 'waits':waits,

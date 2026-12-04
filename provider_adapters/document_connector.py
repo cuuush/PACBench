@@ -409,26 +409,12 @@ def openviking(source,root,at,processing_at):
                 for q in queues.values()))
         global_completion=None;global_observation=None;global_waits=0
         if ready:
-            from pacbench.providers.openviking import openviking_observer_state
-            # Parent summaries escape per-resource task tracking. The global
-            # wait drains them; a subsequent observer snapshot catches embedding
-            # spawned between the wait's sequential queue snapshots.
-            while True:
-                remaining=deadline-time.monotonic()
-                if remaining<=0:raise TimeoutError('Native global processing deadline reached')
-                global_completion=p._client.post('/api/v1/system/wait',{},timeout=remaining)
-                global_waits+=1
-                global_queues=global_completion.get('result')
-                ready=(global_completion.get('status')=='ok' and isinstance(global_queues,dict)
-                    and bool(global_queues) and all(isinstance(q,dict) and q.get('error_count')==0
-                    and q.get('errors')==[] for q in global_queues.values()))
-                if not ready:break
-                remaining=deadline-time.monotonic()
-                if remaining<=0:raise TimeoutError('Native global observation deadline reached')
-                global_observation=p._client.get('/api/v1/observer/queue?format=json',timeout=remaining)
-                state=openviking_observer_state(global_observation)
-                if state=='busy':continue
-                ready=state=='ready';break
+            from pacbench.providers.openviking import native_queue_barrier
+            barrier = native_queue_barrier(p._client.get, p._client.post, deadline=deadline, wait_first=True)
+            global_completion = barrier['completion']
+            global_observation = barrier['observation']
+            global_waits = barrier['waits']
+            ready = barrier['state'] == 'ready'
         artifacts=None;failure_log=None;model_responses=None
         if ready:
             from pacbench.providers.openviking import openviking_generated_artifacts

@@ -104,7 +104,7 @@ def stop_arm_model_work(root):
             if isinstance(proof, dict):
                 record['native_outcome'] = {key:proof[key] for key in (
                     'state', 'native_shutdown_complete', 'forced_kill', 'returncode', 'expected_exit',
-                    'process_stopped') if key in proof}
+                    'process_stopped', 'queue_drain') if key in proof}
                 if proof.get('pid') is not None:
                     from pacbench.hermes_gateway import _live
                     record['native_outcome']['process_stopped'] = not _live(proof['pid'])

@@ -21,6 +21,8 @@ from pacbench.workflows.native import receipt_lineage
 from pacbench.workflows.progress import process_identity
 from pacbench.workflows.evaluation_report import read_evaluation
 
+SESSION_COMMIT_TIMEOUT_S = 120
+
 
 def uri_rows(client, root):
     """Native recursive listing, excluding generated hidden summaries."""
@@ -34,17 +36,50 @@ def uri_rows(client, root):
     return rows
 
 
-def observe_queues(client, *, deadline):
+def native_queue_barrier(get, post, *, deadline, wait_first=False, required=(), stop_file=None):
+    """Wait on the native service when busy, then confirm its final queue snapshot."""
+    from pacbench.process_cleanup import check_stop
 
-    while time.monotonic()<deadline:
-        value = client.get('/api/v1/observer/queue?format=json',timeout=15)
-        state = openviking_observer_state(value)
-        if state=='ready':
-            return value
-        if state!='busy':
-            raise RuntimeError('OpenViking native queues reported errors')
-        time.sleep(.25)
-    raise TimeoutError('OpenViking native queues did not become processing-ready')
+    def remaining():
+        check_stop(stop_file)
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError('OpenViking native queue deadline reached')
+        return seconds
+
+    observation = completion = initial = None
+    inventory = set(required)
+    waits = 0
+    while True:
+        if not wait_first or waits:
+            observation = get('/api/v1/observer/queue?format=json', timeout=remaining())
+            state = openviking_observer_state(observation)
+            initial = initial or state
+            if state == 'invalid':
+                break
+            names = {q['queue'] for q in observation['result']['status']['queues']}
+            if not inventory <= names:
+                state = 'incomplete-inventory'
+                break
+            inventory = names
+            if state == 'ready':
+                break
+        # A parent job can enqueue an embedding during the native wait's sequential
+        # snapshots. Re-read the observer after each successful wait.
+        completion = post('/api/v1/system/wait', {}, timeout=remaining())
+        waits += 1
+        if not global_wait_complete(completion) or not inventory <= completion['result'].keys():
+            state = 'incomplete-drain'
+            break
+    return {'state':state, 'observation':observation, 'completion':completion, 'waits':waits,
+            'initial_state':initial, 'queues':sorted(inventory)}
+
+
+def observe_queues(client, *, deadline):
+    result = native_queue_barrier(client.get, client.post, deadline=deadline)
+    if result['state'] != 'ready':
+        raise RuntimeError('OpenViking native queues reported errors')
+    return result['observation']
 
 
 class OpenVikingWitness:
@@ -205,7 +240,7 @@ class OpenVikingWitness:
         return dict(session_id=session,pending_writes=0,readback=result['captures'][-1])
 
     def after_native_close(self, session):
-        deadline = time.monotonic()+120
+        deadline = time.monotonic()+SESSION_COMMIT_TIMEOUT_S
         path = self.owner.home/'state.db'
         while time.monotonic()<deadline:
             sample = self.idle()['readback']['gateway']
@@ -234,7 +269,7 @@ class OpenVikingWitness:
             if not isinstance(task_id,str) or not task_id or any(w['task_id']==task_id for w in self.explicit_writes):
                 raise RuntimeError('OpenViking explicit native write lacks a distinct task ID')
             witness = {'task_id':task_id,'session':value.get('session_id')}
-            deadline = time.monotonic()+120
+            deadline = time.monotonic()+SESSION_COMMIT_TIMEOUT_S
             while time.monotonic()<deadline:
                 proof = self.client.get('/api/v1/tasks/'+quote(task_id,safe=''),timeout=15)['result']
                 if (proof.get('task_id')!=task_id or proof.get('task_type')!='session_commit'
@@ -553,13 +588,24 @@ def resume_main(argv=None):
     print(report['state']);return int(report['state']!='diagnostic')
 
 
+def global_wait_complete(response):
+    if not isinstance(response, dict):
+        return False
+    queues = response.get('result')
+    return (response.get('status') == 'ok' and isinstance(queues, dict) and bool(queues)
+            and all(isinstance(q, dict) and q.get('error_count') == 0 and q.get('errors') == []
+                    for q in queues.values()))
+
+
 def openviking_observer_state(value):
     """Validate the native post-wait snapshot; distinguish busy from malformed/error."""
-    result=value.get('result') or {}
-    queues=(result.get('status') or {}).get('queues')
+    result=value.get('result') if isinstance(value,dict) else None
+    if not isinstance(result,dict) or not isinstance(result.get('status'),dict):
+        return 'invalid'
+    queues=result['status'].get('queues')
     if (value.get('status')!='ok' or result.get('is_healthy') is not True
             or result.get('has_errors') is not False or not isinstance(queues,list)
-            or not all(isinstance(q,dict) for q in queues)
+            or not all(isinstance(q,dict) and isinstance(q.get('queue'),str) for q in queues)
             or not {'Embedding','Semantic'}.issubset({q.get('queue') for q in queues})):
         return 'invalid'
     counters=[q.get(k) for q in queues for k in ('pending','in_progress','errors')]
@@ -619,11 +665,8 @@ def audit_openviking_receipt(result):
         return ['OpenViking native semantic/vector processing did not succeed']
     if result.get('completion_protocol') is not None:
         global_value=result.get('native_global_queue_completion') or {}
-        global_queues=global_value.get('result')
         if (result['completion_protocol']!='openviking-global-import-readiness-v4'
-                or global_value.get('status')!='ok' or not isinstance(global_queues,dict)
-                or not global_queues or any(not isinstance(q,dict) or q.get('error_count')!=0
-                    or q.get('errors')!=[] for q in global_queues.values())
+                or not global_wait_complete(global_value)
                 or openviking_observer_state(result.get('native_global_queue_observation') or {})!='ready'):
             return ['OpenViking global processing completion is unproven']
         artifacts=result.get('native_generated_artifact_check') or {}

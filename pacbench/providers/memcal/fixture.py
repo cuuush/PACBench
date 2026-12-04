@@ -127,7 +127,7 @@ class SyntheticSources:
         replace(snapshot/'chat.db', self.chat)
         replace(snapshot/'chat.fixture.json', self.fixture)
         replace(snapshot/'chat.contacts.abcddb', Path(self.site.os_home)/CONTACTS)
-        self.mailbox.server.messages = read(snapshot/'mailbox.json')['messages']
+        self.mailbox.replace_messages(read(snapshot/'mailbox.json')['messages'])
         self.cutoff = cutoff
         return self.observe(cutoff)
 
@@ -135,7 +135,7 @@ class SyntheticSources:
         if cutoff != self.cutoff:
             raise ValueError('Synthetic site observation cannot change source visibility')
         messages, last = self.messages(self.chat, self.fixture)
-        emails = [self.mail(row) for row in self.mailbox.server.messages]
+        emails = [self.mail(row) for row in self.mailbox.messages]
         folders = {name:name for name in ('INBOX','Sent')}
         cursors = {name:dict(uidvalidity=1, highest_uid=max((r['uid'] for r in emails if r['folder']==name),default=0))
                    for name in folders}
@@ -296,7 +296,7 @@ def transport_preflight(bundle_path, expected_hash, output, server_python):
                 or receipt['email_ingest']['read'] != expected_mail):
             raise ValueError('Stock IMAP search/fetch evidence differs from the eligible release')
         days.append(day)
-        readback = memcal_archive_readback(output, days, store)
+        readback = memcal_archive_readback(output, days, store, maildir=True)
         with closing(sqlite3.connect((store/'memcal.db').as_uri()+'?mode=ro', uri=True)) as conn:
             total = conn.execute('SELECT count(*) FROM archive').fetchone()[0]
         if total != sum(len(b['source_ids']) for b in schedule[:len(days)]):

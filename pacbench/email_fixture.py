@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 from datetime import datetime
 from email.message import EmailMessage
@@ -29,7 +30,9 @@ from email.utils import format_datetime, formataddr
 from pathlib import Path
 from types import SimpleNamespace
 
+from .evidence_store import save
 from .imessage_fixture import identity
+from .loopback import serving
 
 
 def mail_address(name):
@@ -39,20 +42,39 @@ def mail_address(name):
 OBSERVED_HEADERS = 'observed-email-headers-v2'
 
 
+def _certificate(root, env=None):
+    cert, key = root/'cert.pem', root/'key.pem'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+                    '-nodes', '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
+                    '-keyout', str(key), '-out', str(cert)], check=True, capture_output=True, env=env)
+    return cert, key
+
+
 def append_emails(path, messages, *, observed_headers_only=False):
     """Persist stable UIDs, Message-IDs and reply headers across daily snapshots."""
     path = Path(path)
-    mailbox = json.loads(path.read_text()) if path.exists() else {'version': 1, 'messages': []}
-    if path.exists() and (mailbox.get('header_condition') == OBSERVED_HEADERS) != observed_headers_only:
+    exists = path.exists()
+    mailbox = json.loads(path.read_text()) if exists else {'version': 1, 'messages': []}
+    if exists and (mailbox.get('header_condition') == OBSERVED_HEADERS) != observed_headers_only:
         raise ValueError('Email header condition differs from existing snapshot')
     if observed_headers_only:
         mailbox['header_condition'] = OBSERVED_HEADERS
-    known = {row['source']['source_id']: row for row in mailbox['messages']}
+    known = {}
+    message_ids = set()
+    counts = Counter()
+    threads = defaultdict(list)
+    original_count = len(mailbox['messages'])
+    for row in mailbox['messages']:
+        known[row['source']['source_id']] = row['source']
+        message_ids.add(row['message_id'])
+        counts[row['folder']] += 1
+        if not observed_headers_only:
+            threads[row['source']['thread']].append(row['message_id'])
     for source in sorted(messages, key=lambda m: (m['written_at'], m['source_id'])):
         if source['channel'] != 'email':
             raise ValueError('Email fixture requires email source messages')
         if source['source_id'] in known:
-            if known[source['source_id']]['source'] != source:
+            if known[source['source_id']] != source:
                 raise ValueError('Conflicting email replay')
             continue
         metadata = source.get('structured') or {}
@@ -63,14 +85,13 @@ def append_emails(path, messages, *, observed_headers_only=False):
                 or not isinstance(source['from_owner'], bool)
                 or source['from_owner'] != (source['sender']=='Me')):
             raise ValueError('Email needs declared recipients, subject and ownership')
-        earlier = [row for row in mailbox['messages'] if row['source']['thread'] == source['thread']]
         own_id = '<' + str(uuid.uuid5(uuid.NAMESPACE_URL, source['source_id'])) + '@mail.example.test>'
         headers = metadata.get('email_headers', {}) if observed_headers_only else {}
         if (not isinstance(headers,dict) or set(headers) - {'To','Cc','Message-ID','In-Reply-To','References'}
                 or any(not isinstance(v,str) or '\r' in v or '\n' in v for v in headers.values())):
             raise ValueError('Invalid observed email headers')
         own_id = headers.get('Message-ID', own_id)
-        if any(row['message_id'] == own_id for row in mailbox['messages']):
+        if own_id in message_ids:
             raise ValueError('Duplicate source Message-ID')
         msg = EmailMessage(policy=SMTP)
         msg['From'] = formataddr((source['sender'], mail_address(source['sender'])))
@@ -78,24 +99,29 @@ def append_emails(path, messages, *, observed_headers_only=False):
             msg['To'] = ', '.join(formataddr((p, mail_address(p))) for p in roster if p != source['sender'])
         msg['Date'] = format_datetime(datetime.fromisoformat(source['written_at']))
         msg['Message-ID'] = own_id
-        msg['Subject'] = subject if observed_headers_only else ('Re: ' if earlier else '') + subject
+        earlier = threads.get(source['thread'], ())
+        msg['Subject'] = ('Re: ' if earlier else '') + subject
         if observed_headers_only:
             for name, value in headers.items():
                 if name != 'Message-ID':
                     msg[name] = value
         elif earlier:
-            msg['In-Reply-To'] = earlier[-1]['message_id']
-            msg['References'] = ' '.join(row['message_id'] for row in earlier)
+            msg['In-Reply-To'] = earlier[-1]
+            msg['References'] = ' '.join(earlier)
         msg.set_content(source['text'])
         folder = 'Sent' if source['from_owner'] else 'INBOX'
-        row = {'source': source, 'folder': folder,
-               'uid': 1 + sum(r['folder'] == folder for r in mailbox['messages']),
+        counts[folder] += 1
+        row = {'source': source, 'folder': folder, 'uid': counts[folder],
                'message_id': own_id, 'rfc822': msg.as_bytes().decode('utf-8')}
         if observed_headers_only:
             row['transport_assigned_headers'] = ['From'] + ([] if 'Message-ID' in headers else ['Message-ID'])
         mailbox['messages'].append(row)
-        known[source['source_id']] = row
-    path.write_text(json.dumps(mailbox, indent=2, ensure_ascii=False) + '\n')
+        known[source['source_id']] = source
+        message_ids.add(own_id)
+        if not observed_headers_only:
+            threads[source['thread']].append(own_id)
+    if not exists or len(mailbox['messages']) != original_count:
+        save(path, mailbox)
     return {'format': 'RFC5322 over read-only TLS IMAP', 'message_count': len(mailbox['messages']),
             'limitations': ['Synthetic mailbox; not a running Proton Bridge',
                             'Text-only messages; no attachments, delivery or read receipts']}
@@ -103,6 +129,7 @@ def append_emails(path, messages, *, observed_headers_only=False):
 
 class _Handler(socketserver.StreamRequestHandler):
     def handle(self):
+        self.request.do_handshake()
         self.wfile.write(b'* OK [CAPABILITY IMAP4rev1] Synthetic mailbox ready\r\n')
         authenticated = False
         folder = None
@@ -126,17 +153,19 @@ class _Handler(socketserver.StreamRequestHandler):
                 self.wfile.write(b'* LIST () "/" "Sent"\r\n* LIST () "/" "INBOX"\r\n')
             elif command in ('SELECT', 'EXAMINE'):
                 folder = args[0]
-                if folder not in ('Sent', 'INBOX'):
+                if folder not in self.server.folders:
+                    folder = None
                     status = 'NO'
                 else:
-                    count = sum(r['folder'] == folder for r in self.server.messages)
+                    count = len(self.server.folders[folder])
                     self.wfile.write(f'* {count} EXISTS\r\n* OK [UIDVALIDITY 1]\r\n'.encode())
             elif command == 'STATUS':
                 self.wfile.write(f'* STATUS "{args[0]}" (UIDVALIDITY 1)\r\n'.encode())
             elif command == 'UID' and folder:
                 subcommand = args[0].upper()
-                rows = [r for r in self.server.messages if r['folder'] == folder]
+                by_uid = self.server.folders[folder]
                 if subcommand == 'SEARCH':
+                    rows = by_uid.values()
                     criteria = ' '.join(args[1:]).strip('()')
                     match = re.fullmatch(r'UID (\d+):\*(?: SINCE \d{2}-[A-Za-z]{3}-\d{4})?', criteria, re.I)
                     by_id = re.fullmatch(r'HEADER MESSAGE-ID (<[^<>]+>)', criteria, re.I)
@@ -155,21 +184,24 @@ class _Handler(socketserver.StreamRequestHandler):
                     ids = ' '.join(str(r['uid']) for r in rows)
                     self.wfile.write(f'* SEARCH {ids}\r\n'.encode())
                 elif subcommand == 'FETCH':
-                    row = next((r for r in rows if r['uid'] == int(args[1])), None)
+                    row = by_uid.get(int(args[1]))
                     if row:
                         fields = ' '.join(args[2:]).upper()
-                        if fields == '(INTERNALDATE)':
+                        prefix = f'* {row["uid"]} FETCH (UID {row["uid"]}'
+                        if 'INTERNALDATE' in fields:
                             source = row['source']
                             stamp = datetime.fromisoformat(source.get('arrived_at') or source['written_at'])
                             value = stamp.strftime('%d-%b-%Y %H:%M:%S %z')
-                            self.wfile.write(f'* {row["uid"]} FETCH (UID {row["uid"]} INTERNALDATE "{value}")\r\n'.encode())
+                            prefix += f' INTERNALDATE "{value}"'
+                        if fields == '(INTERNALDATE)':
+                            self.wfile.write((prefix + ')\r\n').encode())
                         else:
                             data = row['rfc822'].encode('utf-8')
                             header_only = 'HEADER.FIELDS' in fields
                             if header_only:
                                 data = data.split(b'\r\n\r\n', 1)[0] + b'\r\n\r\n'
                             body = 'BODY[HEADER]' if header_only else 'BODY[]'
-                            self.wfile.write(f'* {row["uid"]} FETCH (UID {row["uid"]} {body} {{{len(data)}}}\r\n'.encode())
+                            self.wfile.write(f'{prefix} {body} {{{len(data)}}}\r\n'.encode())
                             self.wfile.write(data + b')\r\n')
                 else:
                     status = 'BAD'
@@ -182,53 +214,113 @@ class _Handler(socketserver.StreamRequestHandler):
                 break
 
 
-class _Server(socketserver.ThreadingTCPServer):
-    daemon_threads = True
+class MailboxServer(socketserver.ThreadingTCPServer):
+    """Ephemeral localhost TLS IMAP endpoint exposing the currently released snapshot."""
+    def __init__(self, path):
+        self.replace_messages(json.loads(Path(path).read_text())['messages'])
+        self.commands = []
+        self.user = mail_address('Me')
+        self.password = secrets.token_urlsafe(24)
+        self.connections = set()
+        self.connection_lock = threading.Lock()
+
+    def replace_messages(self, messages):
+        folders = {'INBOX': {}, 'Sent': {}}
+        for row in messages:
+            folder = folders[row['folder']]
+            if row['uid'] in folder:
+                raise ValueError('Duplicate UID within mailbox folder')
+            folder[row['uid']] = row
+        self.folders = folders
+        self.messages = messages
+
     def get_request(self):
         sock, address = super().get_request()
         try:
             # IMAP literals and their tagged completion are separate small TLS writes.
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            return self.context.wrap_socket(sock, server_side=True), address
-        except Exception:
+            client = self.context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        except BaseException:
             sock.close()
             raise
+        with self.connection_lock:
+            self.connections.add(client)
+        return client, address
 
+    def close_request(self, request):
+        with self.connection_lock:
+            self.connections.discard(request)
+        super().close_request(request)
 
-class MailboxServer:
-    """Ephemeral localhost SSL IMAP endpoint; credentials never enter public logs."""
-    def __init__(self, path):
-        self.messages = json.loads(Path(path).read_text())['messages']
-        self.commands = []
-        self.user = mail_address('Me')
-        self.password = secrets.token_urlsafe(24)
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exception(), (ssl.SSLEOFError, ConnectionError)):
+            super().handle_error(request, client_address)
+
+    def server_close(self):
+        # Release reads and TLS handshakes on this read-only fixture before joining workers.
+        with self.connection_lock:
+            for client in self.connections:
+                try:
+                    socket.socket.shutdown(client, socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        super().server_close()
 
     def __enter__(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix='pacbench-imap-')
-        root = Path(self.tmp.name)
-        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
-                        '-keyout', str(root/'key.pem'), '-out', str(root/'cert.pem'),
-                        '-days', '1', '-subj', '/CN=localhost'],
-                       check=True, capture_output=True)
-        self.server = _Server(('127.0.0.1', 0), _Handler)
-        self.server.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        self.server.context.load_cert_chain(root/'cert.pem', root/'key.pem')
-        self.server.messages = self.messages
-        self.server.commands = self.commands
-        self.server.user, self.server.password = self.user, self.password
-        self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+        with tempfile.TemporaryDirectory(prefix='pacbench-imap-') as tmp:
+            self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.context.load_cert_chain(*_certificate(Path(tmp)))
+        super().__init__(('127.0.0.1', 0), _Handler)
+        self.port = self.server_address[1]
+        self._serving = serving(self)
+        self._serving.__enter__()
         return self
 
-    def __exit__(self, *_):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join()
-        self.tmp.cleanup()
+    def __exit__(self, *exc):
+        self._serving.__exit__(*exc)
 
 
 PYMAP_VERSION = '0.36.7'
+
+_command_logs = {}
+_log_lock = threading.Lock()
+_observing = False
+
+
+def _observe_command(event, args):
+    if event != 'imaplib.send':
+        return
+    connection, data = args
+    if connection.host != '127.0.0.1':
+        return
+    with _log_lock:
+        commands = _command_logs.get(connection.port)
+        if commands is None:
+            return
+        # Keep only the operation. Login arguments and message literals are private.
+        if re.fullmatch(rb'[A-Z]+\d+ STARTTLS\r\n', data):
+            commands.append({'command': 'STARTTLS', 'operation': 'STARTTLS'})
+        else:
+            match = re.fullmatch(rb'[A-Z]+\d+ UID (FETCH|SEARCH) [^\r\n]+\r\n', data)
+            if match:
+                commands.append({'command': 'UID', 'operation': match[1].decode()})
+
+
+@contextmanager
+def _record_commands(port):
+    global _observing
+    commands = []
+    with _log_lock:
+        if not _observing:
+            # CPython audit hooks are permanent. Install once across all trials.
+            sys.addaudithook(_observe_command)
+            _observing = True
+        _command_logs[port] = commands
+    try:
+        yield commands
+    finally:
+        with _log_lock:
+            del _command_logs[port]
 
 
 def _ok(result):
@@ -257,16 +349,19 @@ def populate(client, messages, *, verify_only=False):
             raise ValueError('Audited mailbox does not contain the complete snapshot')
         for i, uid in enumerate(existing):
             _verify_message(client, uid, expected[i])
-        for row in expected[len(existing):]:
-            stamp = datetime.fromisoformat(row['source'].get('arrived_at') or row['source']['written_at'])
-            _ok(client.append(folder, None, stamp, row['rfc822'].encode()))
-            imported += 1
-        _ok(client.select(folder, readonly=True))
-        uids = _ok(client.uid('SEARCH', None, 'ALL'))[0].split()
-        if len(uids) != len(expected):
-            raise ValueError('IMAP mailbox snapshot count differs')
-        for uid, row in zip(uids[len(existing):], expected[len(existing):]):
-            _verify_message(client, uid, row)
+        uids = existing
+        additions = expected[len(existing):]
+        if additions:
+            for row in additions:
+                stamp = datetime.fromisoformat(row['source'].get('arrived_at') or row['source']['written_at'])
+                _ok(client.append(folder, None, stamp, row['rfc822'].encode()))
+            imported += len(additions)
+            _ok(client.select(folder, readonly=True))
+            uids = _ok(client.uid('SEARCH', None, 'ALL'))[0].split()
+            if len(uids) != len(expected) or uids[:len(existing)] != existing:
+                raise ValueError('IMAP mailbox UID prefix or snapshot count differs')
+            for uid, row in zip(uids[len(existing):], additions):
+                _verify_message(client, uid, row)
         folders[folder] = len(uids)
         validity = client.response('UIDVALIDITY')[1]
         if not validity or not validity[0] or not validity[0].isdigit():
@@ -275,22 +370,32 @@ def populate(client, messages, *, verify_only=False):
     return {'appended': imported, 'verified_by_folder': folders, 'server_cursors':cursors, 'readback_comparison': 'RFC5322 header folding and CRLF/LF equivalence'}
 
 
-def _verify_message(client, uid, expected):
-    date = _ok(client.uid('FETCH', uid, '(INTERNALDATE)'))
-    match = re.search(rb'INTERNALDATE "([^"]+)"', date[0]) if date and isinstance(date[0],bytes) else None
-    source_at = datetime.fromisoformat(expected['source'].get('arrived_at') or expected['source']['written_at'])
-    if not match or datetime.strptime(match[1].decode(), '%d-%b-%Y %H:%M:%S %z') != source_at:
-        raise ValueError('IMAP internal delivery date differs from source arrival')
-    data = _ok(client.uid('FETCH', uid, '(BODY.PEEK[])'))
-    if not data or not isinstance(data[0], tuple):
+def fetch_mail_bytes(client, uid, arrived_at):
+    """Read one message and validate its UID and INTERNALDATE in the same IMAP reply."""
+    data = _ok(client.uid('FETCH', uid, '(UID INTERNALDATE BODY.PEEK[])'))
+    if (len(data) != 2 or not isinstance(data[0], tuple) or not isinstance(data[1], bytes)
+            or not data[1].endswith(b')')):
         raise ValueError('IMAP message fetch did not return its bytes')
+    prefix, body = data[0]
+    attributes = prefix + b' ' + data[1]
+    if re.findall(rb'\bUID (\d+)\b', attributes) != [uid]:
+        raise ValueError('IMAP returned a different message UID')
+    match = re.search(rb'\bINTERNALDATE "([^"]+)"', attributes)
+    if not match or datetime.strptime(match[1].decode(), '%d-%b-%Y %H:%M:%S %z') != arrived_at:
+        raise ValueError('IMAP internal delivery date differs from source arrival')
+    return body
+
+
+def _verify_message(client, uid, expected):
+    source = expected['source']
+    body = fetch_mail_bytes(client, uid, datetime.fromisoformat(source.get('arrived_at') or source['written_at']))
     def canonical(raw):
         headers, separator, body = raw.replace(b'\r\n', b'\n').partition(b'\n\n')
         if not separator:
             raise ValueError('Invalid RFC 5322 message')
         # The on-disk Maildir library refolds headers when serializing them.
         return re.sub(rb'\n[ \t]+', b' ', headers), body
-    if canonical(data[0][1]) != canonical(expected['rfc822'].encode()):
+    if canonical(body) != canonical(expected['rfc822'].encode()):
         raise ValueError('Stored IMAP headers or body differ from frozen mail')
 
 
@@ -328,19 +433,15 @@ def _start_server(snapshot, state, python, *, verify_only):
     with tempfile.TemporaryDirectory(prefix='imap-', dir=state) as tmp:
         work = Path(tmp)
         env = {'HOME': tmp, 'PATH': os.defpath, 'TMPDIR': tmp, 'LANG': 'C.UTF-8'}
-        version = subprocess.check_output([str(python), '-c',
-            'from importlib.metadata import version; print(version("pymap"))'], env=env, text=True).strip()
+        version, hashed = subprocess.check_output([str(python), '-c',
+            'import sys; from importlib.metadata import version; from pysasl.hashing import BuiltinHash; '
+            'print(version("pymap")); print(BuiltinHash().hash(sys.stdin.read()))'],
+            input=password, text=True, env=env).splitlines()
         if version != PYMAP_VERSION:
             raise ValueError(f'Expected pymap {PYMAP_VERSION}, found {version}')
-        hashed = subprocess.check_output([str(python), '-c',
-            'import sys; from pysasl.hashing import BuiltinHash; print(BuiltinHash().hash(sys.stdin.read()))'],
-            input=password, text=True, env=env).strip()
         (state/'pymap-etc-passwd').write_text(f'{user}:x::::mail:\n')
         (state/'pymap-etc-shadow').write_text(f'{user}:{hashed}:::::::\n')
-        cert, key = work/'cert.pem', work/'key.pem'
-        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-                        '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
-                        '-keyout', str(key), '-out', str(cert)], check=True, capture_output=True, env=env)
+        cert, key = _certificate(work, env)
         context = ssl.create_default_context(cafile=str(cert))
         with socket.socket() as reservation:
             reservation.bind(('127.0.0.1', 0))
@@ -366,26 +467,10 @@ def _start_server(snapshot, state, python, *, verify_only):
                 _ok(client.starttls(context))
                 _ok(client.login(user, password))
                 receipt = populate(client, messages, verify_only=verify_only)
-            # CPython's public audit hook observes only native-client command
-            # names, never credentials, source literals, or command arguments.
-            commands = []
-            active = True
-            def observe(event, args):
-                if active and event == 'imaplib.send':
-                    connection, data = args
-                    if connection.host == '127.0.0.1' and connection.port == port:
-                        if re.fullmatch(rb'[A-Z]+\d+ STARTTLS\r\n', data):
-                            commands.append({'command':'STARTTLS', 'operation':'STARTTLS'})
-                        match = re.fullmatch(rb'[A-Z]+\d+ UID (FETCH|SEARCH) [^\r\n]+\r\n', data)
-                        if match:
-                            commands.append({'command':'UID', 'operation':match[1].decode()})
-            sys.addaudithook(observe)
-            try:
+            with _record_commands(port) as commands:
                 yield SimpleNamespace(user=user, password=password, port=port, commands=commands,
                                       deployment={'server':'pymap', 'version':version,
                                                   'security':'STARTTLS', **receipt})
-            finally:
-                active = False
         finally:
             if process.poll() is None:
                 process.terminate()

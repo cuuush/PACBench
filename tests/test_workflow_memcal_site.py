@@ -108,7 +108,7 @@ def test_native_access_only_checks_pinned_readers_with_isolated_loopback_service
         assert before == conn.execute('SELECT COUNT(*) FROM collections').fetchone()
 
 
-@pytest.mark.parametrize('fault', ['', 'future', 'bytes', 'arrival', 'uidvalidity'])
+@pytest.mark.parametrize('fault', ['', 'future', 'bytes', 'arrival', 'uid', 'uidvalidity'])
 def test_both_uid_inventories_precede_content_reads(tmp_path, monkeypatch, fault):
     from contextlib import nullcontext
     from types import SimpleNamespace
@@ -128,10 +128,10 @@ def test_both_uid_inventories_precede_content_reads(tmp_path, monkeypatch, fault
             return 'OK', [b'3' if selected[-1] == 'Sent' else b'9' if fault == 'future' else b'']
         fetches.append(spec)
         assert set(selected) == {'INBOX', 'Sent'}
-        if spec == '(INTERNALDATE)':
-            day = b'09' if fault == 'arrival' else b'08'
-            return 'OK', [b'1 (INTERNALDATE "' + day + b'-Oct-2026 19:00:00 +0000")']
-        return 'OK', [(b'1 (BODY[] {8}', b'other' if fault == 'bytes' else b'expected'), b')']
+        day = b'09' if fault == 'arrival' else b'08'
+        uid = b'7' if fault == 'uid' else b'3'
+        tail = b' UID ' + uid + b' INTERNALDATE "' + day + b'-Oct-2026 19:00:00 +0000")'
+        return 'OK', [(b'1 (BODY[] {8}', b'other' if fault == 'bytes' else b'expected'), tail]
     mailbox = SimpleNamespace(folders=lambda:['INBOX','Sent'], select=select, conn=SimpleNamespace(uid=uid))
     observed = {'folders': {f:f for f in ('INBOX','Sent')}, 'records':[expected], 'cursor':
                 {f:{'uidvalidity':1,'highest_uid':3 if f == 'Sent' else 0} for f in ('INBOX','Sent')}}
@@ -147,4 +147,4 @@ def test_both_uid_inventories_precede_content_reads(tmp_path, monkeypatch, fault
         checked = {}
         module._verify_mail_snapshot(mailbox, observed, bodies=True, checked=checked)
         module._verify_mail_snapshot(mailbox, observed, bodies=True, checked=checked)
-        assert fetches == ['(INTERNALDATE)', '(BODY.PEEK[])']
+        assert fetches == ['(UID INTERNALDATE BODY.PEEK[])']

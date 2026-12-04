@@ -642,13 +642,12 @@ def finished_nightly_ids(conn):
     return ids
 
 
-def memcal_archive_readback(preparation,ids,store):
+def memcal_archive_readback(preparation,ids,store,*,maildir=False):
     """Compare submitted dialogue with actual native archive; never repair it.
 
     MemCal's email cleaner can deliberately transform text. Preserve those
     differences as product observations, not exact-source or extraction proof.
     """
-    import email
     import sqlite3
     from contextlib import closing
 
@@ -666,12 +665,14 @@ def memcal_archive_readback(preparation,ids,store):
     for identifier in ids:
         source=Path(preparation)/'sources'/identifier;fixture=json.loads((source/'chat.fixture.json').read_text())
         mailbox=json.loads((source/'mailbox.json').read_text()) if (source/'mailbox.json').exists() else {'messages':[]}
+        mail = {row['source']['source_id']: row for row in mailbox['messages']}
         for m in json.loads((source/'messages.json').read_text()):
             if m['channel']=='imessage':
                 key = str(uuid.uuid5(uuid.NAMESPACE_URL,'pacbench-source-message:'+m['source_id'])).upper()
                 if key != fixture['messages'][m['source_id']]['guid']:
                     raise GatewayLifecycleError('Source GUID differs from the frozen record')
-                expected = shaped = m['text']
+                expected = m['text']
+                shapes = {expected}
                 peers = [name for name in fixture['threads'][m['thread']]['participants'] if name != 'Me']
                 group = len(peers)>1
                 target = ('chat'+uuid.uuid5(uuid.NAMESPACE_URL,'pacbench-source-thread:'+m['thread']).hex
@@ -679,11 +680,12 @@ def memcal_archive_readback(preparation,ids,store):
                 handle = (None if group else target) if m['from_owner'] else identity(m['sender'])['handle']
             else:
                 from memcal.sources import proton
-                row=next(r for r in mailbox['messages'] if r['source']['source_id']==m['source_id'])
+                row=mail[m['source_id']]
                 if row['source'] != m:
                     raise GatewayLifecycleError('Mailbox differs from frozen email')
                 key = row['message_id'].strip('<>')
-                message = email.message_from_string(row['rfc822'])
+                wire = row['rfc822'].encode()
+                message = message_from_bytes(wire)
                 from pacbench.email_fixture import OBSERVED_HEADERS
                 verify_envelope(message, m, mailbox.get('header_condition') == OBSERVED_HEADERS)
                 if message.get('Message-ID','').strip('<>') != key:
@@ -693,14 +695,19 @@ def memcal_archive_readback(preparation,ids,store):
                     raise GatewayLifecycleError('Native reader received different source text')
                 subject = proton.header_str(message, 'Subject')
                 expected = subject+'\n\n'+m['text']
-                shaped = proton._shape_body(raw,subject)[0]
+                shapes = {proton._shape_body(raw,subject)[0]}
+                if maildir:
+                    # Maildir can serve LF after APPEND. Apply the stock reader and its
+                    # length limits to that wire form before comparing actual archive text.
+                    native = message_from_bytes(wire.replace(b'\r\n', b'\n'))
+                    shapes.add(proton._shape_body(proton.extract_text(native), subject)[0])
             address = (m['channel'],key)
             if address in matched:
                 raise GatewayLifecycleError('Duplicate submitted archive identity')
             matched.add(address)
             found=actual.get(address)
             if (found is None or datetime.fromisoformat(found[1]) != datetime.fromisoformat(m['written_at'])
-                    or found[2] != int(m['from_owner']) or found[0] != shaped
+                    or found[2] != int(m['from_owner']) or found[0] not in shapes
                     or m['channel']=='imessage' and (found[3],found[4]) != (handle,'id:'+target)):
                 raise GatewayLifecycleError('Native archive identity, text or attribution differs from source')
             text=found[0]

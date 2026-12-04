@@ -11,12 +11,12 @@ import json
 import re
 import secrets
 import socket
-import threading
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .gateway import open_without_redirect
+from .loopback import serving
 from .openrouter_route import CHAT_COMPLETIONS_URL as UPSTREAM
 from .openrouter_route import MODEL
 from .receipt_costs import read_frames
@@ -181,19 +181,5 @@ def running_proxy(budget, *, api_key, port=0):
     """Start loopback listener; token and upstream key stay in this process."""
     token = secrets.token_urlsafe(32)
     server = make_server(port, token, api_key, budget)
-    stopping = threading.Event()
-    def serve():
-        while not stopping.is_set():
-            server.handle_request()
-
-    thread = threading.Thread(target=serve, daemon=True)
-    thread.start()
-    try:
+    with serving(server):
         yield {'url': f'http://127.0.0.1:{server.server_port}', 'token': token}
-    finally:
-        stopping.set()
-        # Wake the blocking accept; server_close then joins all admitted handlers.
-        with socket.create_connection(server.server_address):
-            pass
-        thread.join()
-        server.server_close()

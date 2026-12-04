@@ -23,6 +23,33 @@ def test_complete_native_tls_delivery_is_verified_without_changing_archive(tmp_p
     assert db.read_bytes()==before
 
 
+def test_maildir_archive_checks_utf8_and_stock_newline_handling(tmp_path):
+    from pacbench.hermes_gateway import GatewayLifecycleError
+    from pacbench.providers.memcal.source import memcal_archive_readback
+    source, db_path = fixture(tmp_path)
+    path = source/'messages.json'
+    msg, = json.loads(path.read_bytes())
+    msg['text'] = 'I’m still out.\nAsk tomorrow.'
+    path.write_text(json.dumps([msg]))
+    (source/'mailbox.json').unlink()
+    append_emails(source/'mailbox.json', [msg], observed_headers_only=True)
+    (source/'chat.fixture.json').write_text('{}')
+    expected = 'Plans\n\n' + msg['text']
+    def read(*, maildir):
+        return memcal_archive_readback(tmp_path, [source.name], db_path.parent, maildir=maildir)
+    with sqlite3.connect(db_path) as db:
+        db.execute('ALTER TABLE archive ADD COLUMN thread TEXT')
+        db.execute('UPDATE archive SET text=?', (expected,))
+        db.commit()
+        assert read(maildir=True)['native_text_unchanged']
+        with pytest.raises(GatewayLifecycleError, match='attribution'):
+            read(maildir=False)
+        db.execute('UPDATE archive SET text=?', (expected.replace('tomorrow','today'),))
+        db.commit()
+        with pytest.raises(GatewayLifecycleError, match='attribution'):
+            read(maildir=True)
+
+
 @pytest.mark.parametrize('fault',['transport','archive'])
 def test_corrupted_transport_or_store_cannot_pass(tmp_path,fault):
     source,db=fixture(tmp_path)

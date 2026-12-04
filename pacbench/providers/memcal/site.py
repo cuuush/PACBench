@@ -3,17 +3,16 @@ import glob
 import hashlib
 import os
 import pwd
-import re
 import sqlite3
 import ssl
 import sys
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import datetime
 from importlib.util import find_spec
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from pacbench.email_fixture import fetch_mail_bytes
 from pacbench.providers import BOTH
 from pacbench.providers.memcal.source import manifest
 
@@ -193,7 +192,7 @@ def _verify_mail_snapshot(mailbox, observed, *, bodies, checked=None):
             inventory[folder] = records
         if bodies:
             for folder, records in inventory.items():
-                select(folder, observed['cursor'][folder]['uidvalidity'])
+                selected = False
                 for record in records:
                     uid = str(record['uid'])
                     key = folder, str(observed['cursor'][folder]['uidvalidity']), uid
@@ -203,14 +202,14 @@ def _verify_mail_snapshot(mailbox, observed, *, bodies, checked=None):
                     # for the life of this mailbox UIDVALIDITY/UID combination.
                     if checked is not None and checked.get(key) == fingerprint:
                         continue
-                    status, rows = mailbox.conn.uid('FETCH', uid, '(INTERNALDATE)')
-                    match = (re.search(rb'INTERNALDATE "([^"]+)"', rows[0])
-                             if status == 'OK' and rows and isinstance(rows[0], bytes) else None)
-                    if not match or datetime.strptime(match[1].decode(), '%d-%b-%Y %H:%M:%S %z') != instant(record['arrived_at']):
-                        raise MemCalSiteError('Live IMAP internal delivery date differs from frozen arrival')
-                    status, rows = mailbox.conn.uid('FETCH', uid, '(BODY.PEEK[])')
-                    if (status != 'OK' or not rows or not isinstance(rows[0], tuple)
-                            or rows[0][1] != wire):
+                    if not selected:
+                        select(folder, observed['cursor'][folder]['uidvalidity'])
+                        selected = True
+                    try:
+                        body = fetch_mail_bytes(mailbox.conn, uid.encode(), instant(record['arrived_at']))
+                    except (RuntimeError, ValueError) as err:
+                        raise MemCalSiteError('Live IMAP message UID, delivery date or content is unverified') from err
+                    if body != wire:
                         raise MemCalSiteError('Live IMAP bytes differ from the site observation')
                     if checked is not None:
                         checked[key] = fingerprint

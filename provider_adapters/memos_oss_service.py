@@ -12,6 +12,7 @@ import time
 from urllib.request import urlopen
 from uuid import uuid4
 
+from pacbench.loopback import serving
 
 REVISION = '3a16e5fe3048a209f722806f4123fa2e533588fd'
 IMAGE_NEO4J = 'neo4j@sha256:eef89955a0ff6ce578ec5fb264333818bb2f56e169bcb8dda5bcadad1fc48893'
@@ -100,9 +101,8 @@ def backend(root, source, qualification, model, model_base, model_marker):
                 pulls.append((name,sha256(data).hexdigest()))
 
     with ExitStack() as stack:
-        files=stack.enter_context(ThreadingHTTPServer(('127.0.0.1',0),Files))
-        threading.Thread(target=files.serve_forever,daemon=True).start()
-        stack.callback(files.shutdown)
+        files = ThreadingHTTPServer(('127.0.0.1', 0), Files)
+        stack.enter_context(serving(files))
         local_secret=uuid4().hex
         graph,graph_port=_container(stack,root,'graph',IMAGE_NEO4J,7687,
             {'NEO4J_AUTH':'neo4j/'+local_secret,'NEO4J_server_memory_heap_max__size':'640m',

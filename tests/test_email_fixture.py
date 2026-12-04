@@ -6,8 +6,11 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
+import threading
 from email import message_from_bytes
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,7 +42,10 @@ def test_mailbox_tls_headers_references_folders_and_replay(tmp_path, monkeypatch
     monkeypatch.setattr(_Handler, 'handle', observe_socket)
     rows=exchange();path=tmp_path/'mailbox.json'
     append_emails(path,rows)
-    before=path.read_bytes();append_emails(path,rows)
+    before=path.read_bytes()
+    before_stat=path.stat()
+    append_emails(path,rows)
+    assert (path.stat().st_ino,path.stat().st_mtime_ns) == (before_stat.st_ino,before_stat.st_mtime_ns)
     assert path.read_bytes()==before
     with pytest.raises(ValueError,match='Conflicting'):
         append_emails(path,[{**rows[0],'text':'changed'}])
@@ -82,6 +88,95 @@ def test_email_daily_snapshot_has_no_future_messages_and_shared_contact(tmp_path
         assert all(m['source']['written_at'][:10]<=row['id'] for m in mailbox['messages'])
         vcf=(source/'chat.contacts.vcf').read_text()
         assert identity('Ben')['handle'] in vcf and mail_address('Ben') in vcf
+
+
+def test_stalled_tls_client_cannot_block_native_reads_or_mailbox_close(tmp_path):
+    path = tmp_path/'mailbox.json'
+    append_emails(path, exchange())
+    with socket.socket() as idle:
+        guard = threading.Timer(8, idle.close)
+        guard.start()
+        try:
+            with MailboxServer(path) as server:
+                idle.connect(('127.0.0.1',server.port))
+                with imaplib.IMAP4_SSL('127.0.0.1', server.port, timeout=3,
+                                      ssl_context=ssl._create_unverified_context()) as client:
+                    client.login(server.user, server.password)
+                    assert client.select('INBOX', readonly=True) == ('OK',[b'1'])
+                    server.replace_messages([])
+                    assert client.uid('SEARCH', None, 'ALL')[1] == [b'']
+            assert idle.fileno() >= 0
+            assert not server.connections
+        finally:
+            guard.cancel()
+            guard.join()
+
+
+def test_snapshot_tracks_ids_threads_and_folder_uids_across_releases(tmp_path):
+    path = tmp_path/'mailbox.json'
+    first, second = exchange()
+    unrelated = {**second, 'source_id':'other','thread':'another'}
+    third = {**first, 'source_id':'third','written_at':'2026-10-07T07:00:00-04:00'}
+    append_emails(path, [first, second, unrelated])
+    append_emails(path, [second, third])
+    rows = json.loads(path.read_bytes())['messages']
+    last = rows[-1]
+    previous = [r['message_id'] for r in rows[:-1] if r['source']['thread'] == first['thread']]
+    message = message_from_bytes(last['rfc822'].encode())
+    assert message['References'].split() == previous
+    assert message['In-Reply-To'].strip() == previous[-1]
+    assert [(r['folder'],r['uid']) for r in rows] == [('INBOX',1),('Sent',1),('Sent',2),('INBOX',2)]
+
+    observed = tmp_path/'observed.json'
+    metadata = {**first['structured'], 'email_headers':{'Message-ID':'<duplicate@example.test>'}}
+    append_emails(observed, [{**first,'structured':metadata}], observed_headers_only=True)
+    before = observed.read_bytes()
+    with pytest.raises(ValueError, match='Duplicate source Message-ID'):
+        append_emails(observed, [{**third,'structured':metadata}], observed_headers_only=True)
+    assert observed.read_bytes() == before
+
+
+def test_maildir_observation_uses_one_hook_and_scopes_commands_by_port(monkeypatch):
+    from pacbench import email_fixture as fixture
+    hooks = []
+    monkeypatch.setattr(sys, 'addaudithook', hooks.append)
+    monkeypatch.setattr(fixture, '_observing', False)
+    local = SimpleNamespace(host='127.0.0.1', port=301)
+    with fixture._record_commands(301) as first, fixture._record_commands(302) as second:
+        hook, = hooks
+        hook('imaplib.send', (local, b'AB1 LOGIN user private\r\n'))
+        hook('imaplib.send', (local, b'AB2 UID FETCH 1 (BODY.PEEK[])\r\n'))
+        hook('imaplib.send', (SimpleNamespace(host='127.0.0.1',port=302), b'AB3 STARTTLS\r\n'))
+    with fixture._record_commands(301) as next_run:
+        hook('imaplib.send', (local, b'AB4 UID SEARCH ALL\r\n'))
+    hook('imaplib.send', (local, b'AB5 UID SEARCH ALL\r\n'))
+    assert len(hooks) == 1
+    assert first == [{'command':'UID','operation':'FETCH'}]
+    assert second == [{'command':'STARTTLS','operation':'STARTTLS'}]
+    assert next_run == [{'command':'UID','operation':'SEARCH'}]
+    assert not fixture._command_logs
+
+
+def test_combined_fetch_verifies_uid_date_and_bytes_on_either_side_of_literal(tmp_path):
+    from pacbench.email_fixture import _verify_message
+    path = tmp_path/'mailbox.json'
+    append_emails(path, exchange())
+    row = json.loads(path.read_bytes())['messages'][0]
+    body = row['rfc822'].encode()
+    attrs = b'UID 1 INTERNALDATE "06-Oct-2026 07:00:00 -0400"'
+    def verify(prefix, literal, suffix):
+        def uid(*args):
+            assert args == ('FETCH', b'1', '(UID INTERNALDATE BODY.PEEK[])')
+            return 'OK', [(prefix, literal), suffix]
+        _verify_message(SimpleNamespace(uid=uid), b'1', row)
+    verify(b'1 (' + attrs + b' BODY[] {123}', body, b')')
+    verify(b'1 (BODY[] {123}', body, attrs + b')')
+    with pytest.raises(ValueError, match='UID'):
+        verify(b'1 (BODY[] {123}', body, attrs.replace(b'UID 1',b'UID 10') + b')')
+    with pytest.raises(ValueError, match='delivery date'):
+        verify(b'1 (BODY[] {123}', body, attrs.replace(b'06-Oct',b'07-Oct') + b')')
+    with pytest.raises(ValueError, match='headers or body'):
+        verify(b'1 (BODY[] {123}', body + b'x', attrs + b')')
 
 
 def test_mailbox_rejects_inconsistent_owner_metadata(tmp_path):

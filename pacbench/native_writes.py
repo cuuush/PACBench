@@ -102,10 +102,20 @@ def write_inputs(turns,provider,version=VERSION):
     return result
 
 
-def dependencies(row,checks,context):
+def index_checks(checks):
+    return {row['id']: (position, row) for position, (row, _, _) in enumerate(checks)}
+
+
+def dependencies(row, checks, context):
     from pacbench.workflows.turn_evidence import session_key
-    return [r for r,_,_ in checks if r['id'] in row.get('requires',[]) and
-            session_key(r,context)!=session_key(row,context)]
+    required = row.get('requires', ())
+    if not required:
+        return []
+    indexed = checks if isinstance(checks, dict) else index_checks(checks)
+    # Historical receipt hashes use plan order, including when "requires" was reversed.
+    ordered = sorted(indexed[key] for key in set(required) if key in indexed)
+    session = session_key(row, context)
+    return [prior for _, prior in ordered if session_key(prior, context) != session]
 
 
 def accepted(turns,provider):
@@ -123,8 +133,9 @@ def accepted(turns,provider):
 
 
 def ensure_ready(provider,row,checks,context,root,env,directory):
+    if provider not in ASYNC:return
     required=dependencies(row,checks,context)
-    if not required or provider not in ASYNC:return
+    if not required:return
     from . import harness
     turns=[json.loads((root/'turns'/r['id']/'turn.json').read_text()) for r in required]
     summary=root.parent.parent/'summary.json'
@@ -273,8 +284,9 @@ def audit_ready(checks,context,root,version):
     if not version or root.name not in ASYNC:return []
     errors=[]
     if version not in SUPPORTED:return ['Unknown native write readiness protocol']
+    indexed = index_checks(checks)
     for row,_,_ in checks:
-        required=dependencies(row,checks,context)
+        required=dependencies(row,indexed,context)
         turn=root/'turns'/row['id']/'turn.json'
         if not required or not turn.exists():continue
         try:

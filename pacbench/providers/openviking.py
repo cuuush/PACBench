@@ -495,7 +495,7 @@ def resume(output, *, max_messages=4500, question_dir=None):
         if policy!=read(root/'tool-policy.json'):raise ValueError('Resume tool policy changed')
         env['PACBENCH_SOURCE_ARGUMENT_RULES']=json.dumps(policy['source_argument_rules'])
         result=report['results'][0];result.update(state='available-unverified',capability=capability)
-        from pacbench.native_writes import VERSION as WRITE_READINESS
+        from pacbench.native_writes import VERSION as WRITE_READINESS, ensure_ready, index_checks
         report['write_readiness_protocol']=result['write_readiness_protocol']=WRITE_READINESS
         capability['wiring_verified']=True
         report.pop('spending_stop',None);report['state']='running';save(output/'summary.json',report)
@@ -503,6 +503,7 @@ def resume(output, *, max_messages=4500, question_dir=None):
         from pacbench.workflows.native_run import check_provider_health, ingest_pending
 
         ingested = [day for day, _ in completed]
+        checks_by_id = index_checks(checks)
         failed_batches = set()
         stop_file = output / 'STOP'
         def before_check(row, directory):
@@ -511,8 +512,7 @@ def resume(output, *, max_messages=4500, question_dir=None):
             ingest_pending(report['ingestion_schedule'], ingested, failed_batches, output, root,
                            'openviking', env, report['process_timezone'], stop_file)
             if not (root/'pre-recall-isolation.json').exists():record_recall_isolation(root)
-            from pacbench.native_writes import ensure_ready
-            ensure_ready('openviking',row,checks,plan['context'],root,env,directory)
+            ensure_ready('openviking',row,checks_by_id,plan['context'],root,env,directory)
             from pacbench.workflows.source_plan import source_state
             save(directory/'source-state.json',source_state(row['at'],ingested))
         # No prior answers exist; preserve the earlier ungraded statuses.

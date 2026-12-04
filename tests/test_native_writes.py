@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from pacbench.evidence_store import save
-from pacbench.native_writes import (accepted,complete,dependencies,ensure_ready,
+from pacbench.native_writes import (accepted,complete,dependencies,ensure_ready,index_checks,
                                    audit_ready,supermemory_status,openviking_status)
 
 
@@ -16,6 +16,9 @@ def test_dependencies_wait_only_when_a_public_instruction_crosses_sessions():
     assert dependencies(later,checks,'shared')==[first]
     assert dependencies({**later,'session':'old'},checks,'shared')==[]
     assert dependencies({**later,'requires':[]},checks,'shared')==[]
+    earlier = {'id': 'original', 'session': 'draft'}
+    indexed = index_checks([(earlier, None, None), *checks])
+    assert dependencies({**later, 'requires': ['edit', 'original']}, indexed, 'shared') == [earlier, first]
 
 
 def test_only_successful_native_write_receipts_supply_ids():

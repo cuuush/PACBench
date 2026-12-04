@@ -111,13 +111,11 @@ def test_checkpoint_reads_each_original_once_and_rechecks_seal_next_observation(
     assert backend.close.call_count == 3
 
 
-@pytest.mark.parametrize(('outcome','ready_at','expected_sleeps'), [
-    ('succeeded', .35, [.2, .2]), ('failed', .35, [.2, .2]),
-    ('succeeded', 2.35, [.2] * 5 + [1, 1]),
-])
-def test_final_improve_poll_waits_for_current_terminal_row(monkeypatch, outcome, ready_at, expected_sleeps):
+@pytest.mark.parametrize('outcome', ['succeeded', 'failed', None])
+def test_blocking_import_requires_current_terminal_improve(monkeypatch, outcome):
     from unittest.mock import Mock
     from pacbench.providers import cognee as workflow
+    from provider_adapters import cognee_documents
 
     doc = SimpleNamespace(cutoff='tonight', filename='file.txt', text='released')
     witness = workflow.CogneeWitness(None, None, None, 'local', 'ours', None, [doc], [], None)
@@ -126,26 +124,17 @@ def test_final_improve_poll_waits_for_current_terminal_row(monkeypatch, outcome,
     old = dict(id='old', pipeline_run_id='old-run', operation_name='improve', ended_at='then', outcome='succeeded')
     new = dict(id='new', pipeline_run_id='new-run', operation_name='improve', ended_at=None, outcome=None)
     end = {**new, 'id':'done','ended_at':'now','outcome':outcome}
-    now = [0.]
-    def rows(_):
-        if now[0] == 0:
-            return [old]
-        return [old, new] if now[0] < ready_at else [old, new, end]
-
-    def advance(seconds):
-        now[0] += seconds
-
+    after = Mock(return_value=[old, new, end] if outcome else [old, new])
     qualify = Mock(return_value={'data_id':'doc-id'})
-    sleeps = Mock(side_effect=advance)
-    monkeypatch.setattr(workflow, 'pipeline_rows', rows)
-    monkeypatch.setattr(workflow, 'qualify_incremental_document', qualify)
-    monkeypatch.setattr(workflow, 'time', SimpleNamespace(monotonic=lambda:now[0], sleep=sleeps))
+    monkeypatch.setattr(workflow, 'pipeline_rows', lambda _: [old])
+    monkeypatch.setattr(cognee_documents, 'pipeline_rows', after)
+    monkeypatch.setattr(cognee_documents, 'qualify_incremental_document', qualify)
     if outcome == 'succeeded':
         assert witness.submit(doc)['request']['data_id'] == 'doc-id'
         assert witness.pending[doc.filename]['native_operation_completion'] == [new, end]
     else:
-        with pytest.raises(workflow.QualificationError, match='failed'):
+        with pytest.raises(workflow.QualificationError, match='failed|lacks automatic improve'):
             witness.submit(doc)
         assert not witness.pending
-    assert [c.args[0] for c in sleeps.call_args_list] == expected_sleeps
-    qualify.assert_called_once()
+    after.assert_called_once_with(witness.root)
+    assert qualify.call_args.kwargs['blocking_upload'] is cognee_documents.upload_document

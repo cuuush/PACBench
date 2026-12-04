@@ -19,11 +19,9 @@ from pacbench.providers import HERMES_TOOLS, validate_native_deployment
 from pacbench.workflows.native import NativeAccount, native_chat_closed, receipt_lineage
 from pacbench.workflows.progress import process_identity
 from provider_adapters.cognee_checkpoint import verify_turn
-from provider_adapters.cognee_completion import completed, pipeline_rows, require_idle
-from provider_adapters.cognee_local import (
-    QualificationError,
-    qualify_incremental_document,
-)
+from provider_adapters.cognee_completion import pipeline_rows, require_idle
+from provider_adapters.cognee_documents import import_completed_document
+from provider_adapters.cognee_local import QualificationError
 
 
 class CogneeAccount(NativeAccount):
@@ -159,31 +157,13 @@ class CogneeWitness:
     def submit(self, doc):
         if self.cutoff!=doc.cutoff or self.pending or self.documents[len(self.sources)]!=doc:
             raise ValueError('Cognee native file submission is outside the frozen release order')
-        before = {r['id'] for r in pipeline_rows(self.root)}
-        require_idle(pipeline_rows(self.root))
-
-        def status(*,dataset_id,timeout):
-            identifier = str(UUID(dataset_id))
-            return self.backend._request('GET',f'/api/v1/datasets/{identifier}/processing-status?pipeline=cognify_pipeline',timeout=timeout)
-
-        source = qualify_incremental_document(self.backend,service_url=self.endpoint,dataset=self.dataset,
-            text=doc.text,prior=list(self.sources.values()),processing_status=status,timeout=1800,
-            native_captures=self.prior_native_captures())
-        started = time.monotonic()
-        deadline = started + 1800
-        while True:
-            operations = pipeline_rows(self.root)
-            if completed(operations,before):
-                break
-            now = time.monotonic()
-            if now >= deadline:
-                raise TimeoutError('Cognee native automatic improve did not finish')
-            # After per-item qualification, catch an imminent local terminal row
-            # without increasing the sustained query rate on a long-running improve.
-            time.sleep(.2 if now - started < 1 else 1)
-        self.pending[doc.filename] = {**source,'native_operation_completion':[r for r in operations if r['id'] not in before]}
+        before = pipeline_rows(self.root)
+        require_idle(before)
+        source, operations = import_completed_document(self.backend, self.root, self.endpoint,
+            self.dataset, doc.text, list(self.sources.values()), self.prior_native_captures(), before)
+        self.pending[doc.filename] = {**source, 'native_operation_completion': operations}
         return dict(native_id=doc.filename,accepted=True,at=doc.cutoff,
-                    request={'interface':'stock remember_permanent','dataset':self.dataset,'data_id':source['data_id']})
+                    request={'interface':'POST /api/v1/remember (blocking)','dataset':self.dataset,'data_id':source['data_id']})
 
     def document_readback(self, doc, acceptance):
         observed = self.pending.pop(doc.filename)

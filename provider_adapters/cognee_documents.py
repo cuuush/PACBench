@@ -25,6 +25,23 @@ def upload_document(backend, text, dataset, timeout):
     return result
 
 
+def import_completed_document(backend, root, endpoint, dataset, text, prior, captures, before):
+    from uuid import UUID
+
+    def processing_status(*, dataset_id, timeout):
+        path = f'/api/v1/datasets/{UUID(dataset_id)}/processing-status?pipeline=cognify_pipeline'
+        return backend._request('GET', path, timeout=timeout)
+
+    prior_ids = {r['id'] for r in before}
+    result = qualify_incremental_document(backend, service_url=endpoint, dataset=dataset,
+        text=text, prior=prior, processing_status=processing_status, timeout=1800,
+        native_captures=captures, blocking_upload=upload_document)
+    rows = pipeline_rows(root)
+    if not completed(rows, prior_ids):
+        raise QualificationError('Completed native import lacks automatic improve evidence')
+    return result, [r for r in rows if r['id'] not in prior_ids]
+
+
 def ingest(source, root):
     root = Path(root).resolve()
     config = json.loads((root / 'cognee-document-config.json').read_text())
@@ -49,11 +66,6 @@ def ingest(source, root):
         if record.get('ready') is not True or native.get('processing_complete') is not True:
             raise RuntimeError('Prior Cognee ingestion is uncertain; do not continue or resubmit')
         prior.append({'data_id':native['data_id'],'source_sha256':native['source_sha256']})
-    def processing_status(*,dataset_id,timeout):
-        # Read-only documented native API; the shipped backend owns transport.
-        from uuid import UUID
-        identifier=str(UUID(dataset_id))
-        return backend._request('GET',f'/api/v1/datasets/{identifier}/processing-status?pipeline=cognify_pipeline',timeout=timeout)
     idle_deadline=time.monotonic()+120
     while True:
         before=pipeline_rows(root)
@@ -63,16 +75,10 @@ def ingest(source, root):
             from pacbench.process_cleanup import check_stop
             check_stop()
             time.sleep(.2)
-    prior_ids={r['id'] for r in before}
     from .cognee_capture_witness import captures
-    native_captures=captures(root,prior)
-    result = qualify_incremental_document(backend, service_url=config['service_url'],
-        dataset=config['dataset'], text=text, prior=prior, processing_status=processing_status, timeout=1800,
-        native_captures=native_captures, blocking_upload=upload_document)
-    rows=pipeline_rows(root)
-    if not completed(rows,prior_ids):
-        raise QualificationError('Completed native import lacks automatic improve evidence')
-    result['native_operation_completion']={'state':'pass','rows':[r for r in rows if r['id'] not in prior_ids]}
+    result, rows = import_completed_document(backend, root, config['service_url'], config['dataset'],
+        text, prior, captures(root, prior), before)
+    result['native_operation_completion'] = {'state': 'pass', 'rows': rows}
     return {**result, 'ready': result['processing_complete'],
             'interface': 'Native Cognee /api/v1/remember (blocking document upload)',
             'ingestion_condition': 'native-document-extraction-v1',

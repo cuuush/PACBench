@@ -265,8 +265,7 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
         report['source_transport_condition']='logical-document-metadata-v1' if logical_documents else 'native-source-fixtures-v1'
         report['strict_memory_only']=os.environ.get('PACBENCH_STRICT_MEMORY_ONLY')=='1'
         source_timelines = validate_evaluation_clocks(report['ingestion_schedule'], [p for p in selected if p not in BLOCKERS],
-            [row['at'] for row,_,_ in evaluations] if evaluations else [resolved['question_at']],
-            source_timezone, chronological=bool(evaluations))
+            question_times, source_timezone, chronological=bool(evaluations))
         if evaluation_plan:
             from pacbench.native_writes import VERSION as WRITE_READINESS
             report['write_readiness_protocol']=WRITE_READINESS
@@ -278,6 +277,8 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
             evidence_index = indexed_judge_evidence(output, messages, resolved, evaluations,
                 evaluation_plan['context'], report['evidence_diagnostic_protocol'])
         if evaluations:
+            from pacbench.native_writes import index_checks
+            checks_by_id = index_checks(evaluations)
             ordered_times = sorted(set(question_times), key=datetime.fromisoformat)
             next_times = {datetime.fromisoformat(at): later for at, later in zip(ordered_times, ordered_times[1:])}
         judge_base, judge_token = client_settings("pacbench-judge")
@@ -338,7 +339,7 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
                 stage_turn(root, row['at'], env)
             if evaluations:
                 from pacbench.native_writes import ensure_ready
-                ensure_ready(provider,row,evaluations,evaluation_plan['context'],root,env,directory)
+                ensure_ready(provider,row,checks_by_id,evaluation_plan['context'],root,env,directory)
             from pacbench.workflows.source_plan import source_state
             save(directory/'source-state.json',source_state(row['at'],ingested))
         def run_checkpoint_sequence():

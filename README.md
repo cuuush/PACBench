@@ -41,9 +41,16 @@ trials. Use `--providers memcal mem0` to run a subset or `--output PATH` to
 choose a new destination. Keep the sibling `<output>.openrouter-private/` directory
 with your local run if you need its spending records.
 
-Providers run concurrently. The spending ledger records how long each hosted
-request waited for budget admission. `python3 -m pacbench costs` reports the
-sum of those waits by phase and the number of requests with a measurement.
+Providers run concurrently. The ledger records each hosted request’s budget
+wait as soon as it is admitted. During a run, use the following command to
+see measured waits and completed request durations by phase. Replace `RUN`
+with the run’s output path and choose a new filename for each report.
+
+```sh
+python3 -m pacbench costs --ledger RUN.openrouter-private/ledger.sqlite3 --components RUN --output costs.json
+```
+
+After shutdown, the same command also accepts the exported `ledger.json`.
 While a provider is running, its
 `evaluation.json` lists the question order and `turns/<id>/status.json` records
 each outcome. The finished evaluation contains the full ordered results.

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .budget_ledger import Ledger
 from .openrouter_route import ENDPOINT, MODEL, PROVIDER, with_route
-from .receipt_costs import read_frames
+from .receipt_costs import read_frames, safe_response_metadata
 
 
 def response_validation(events, complete):
@@ -200,9 +200,8 @@ class Budget:
             row['request_reasoning_effort'] = effort
         queued = time.monotonic()
         with self._settled:
-            while not self._reserve(row, request, bound, peer_ports):
+            while not self._reserve(row, request, bound, peer_ports, queued):
                 self._settled.wait()
-            row['admission_wait_s'] = round(time.monotonic() - queued, 6)
             self._active[project] += bound
         stop = None
         try:
@@ -255,7 +254,7 @@ class Budget:
                 self._closed_projects[project] = issue
                 self._closed_projects[project.removesuffix('-memory') + '-driver'] = issue
 
-    def _reserve(self, row, request, bound, peer_ports):
+    def _reserve(self, row, request, bound, peer_ports, queued):
         if row['project'] in self._closed_projects:
             raise ProjectClosed(self._closed_projects[row['project']])
         cap = _money(self.config['cap'])
@@ -267,13 +266,14 @@ class Budget:
             if stop:
                 raise BudgetRefused(json.loads(stop)['reason'])
             if total + bound <= cap:
-                row['started'] = datetime.now(timezone.utc).isoformat()
                 project = row['project']
                 with self._trace_lock:
                     if project in self._input_traces:
                         from pacbench.context_isolation import record_proxy
                         record_proxy(project, {'request': request, 'id': row['id']}, self._input_traces[project],
                                      peer_ports=peer_ports)
+                row['started'] = datetime.now(timezone.utc).isoformat()
+                row['admission_wait_s'] = round(time.monotonic() - queued, 6)
                 db.execute('INSERT INTO calls VALUES (?,?,?)', (row['id'], project, json.dumps(row)))
                 db.execute('UPDATE run SET accounted=?', (str(total + bound),))
                 return True
@@ -295,7 +295,10 @@ class Budget:
             if any(event.get('model') not in (None, MODEL) for event in events):
                 row['error_label'] = 'model_mismatch'
                 return 502, b'{"error":{"type":"model_mismatch"}}'
+            receipts = []
             for event in events:
+                if event.get('usage'):
+                    receipts.extend(safe_response_metadata(event)['cost_receipts'])
                 for key, field in (('id', 'upstream_request_id'), ('model', 'served_model'),
                                    ('provider', 'served_provider')):
                     if isinstance(event.get(key), str):
@@ -309,6 +312,8 @@ class Budget:
                 from .usage import token_details
                 row['usage_detail'] = token_details(usage)
             self._account_usage(row, usage, maximum, bound, complete)
+            if receipts and row['state'] == 'settled':
+                row['cost_receipts'] = receipts
         return status, data
 
     def _account_usage(self, row, usage, maximum, bound, complete):

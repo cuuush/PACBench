@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 from collections import defaultdict
+from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -342,6 +343,16 @@ def load(path):
     return json.loads(Path(path).read_text(), parse_float=Decimal)
 
 
+def ledger_calls(path, offset):
+    with path.open('rb') as stream:
+        if stream.read(16) != b'SQLite format 3\x00':
+            stream.seek(0)
+            return json.load(stream, parse_float=Decimal)['calls'][offset:]
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        rows = db.execute('SELECT data FROM calls ORDER BY rowid LIMIT -1 OFFSET ?', (min(offset, 2**63 - 1),))
+        return [json.loads(data, parse_float=Decimal) for data, in rows]
+
+
 def phase_cost_report(calls, components):
     if len({r['id'] for r in calls}) != len(calls):
         raise ValueError('Duplicate ledger request ID')
@@ -461,7 +472,7 @@ def decimal_json(value):
 def phase_cost_main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     source = p.add_mutually_exclusive_group(required=True)
-    source.add_argument('--ledger', type=Path, help='Retained direct JSON ledger; read only')
+    source.add_argument('--ledger', type=Path, help='Live SQLite ledger or exported JSON ledger')
     source.add_argument('--snapshots', type=Path, nargs='+', help='Retained model-usage.json files; read only')
     p.add_argument('--since-index', type=int, default=0)
     p.add_argument('--generation-index', type=Path)
@@ -471,7 +482,7 @@ def phase_cost_main(argv=None):
     if args.since_index < 0:
         p.error('--since-index must be nonnegative')
     if args.ledger:
-        rows = [retained_metadata(args.ledger,r) for r in load(args.ledger)['calls'][args.since_index:]]
+        rows = [retained_metadata(args.ledger, row) for row in ledger_calls(args.ledger, args.since_index)]
     else:
         # Identical snapshots may overlap. Differing records require explicit reconciliation.
         retained = {}

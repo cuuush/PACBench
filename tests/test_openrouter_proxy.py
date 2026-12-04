@@ -114,10 +114,14 @@ def test_snapshot_keeps_active_reservation_without_waiting_for_inference(tmp_pat
             rows = pool.submit(b.snapshot).result(timeout=0.5)
             assert rows[0]['state'] == 'uncertain'
             assert Decimal(rows[0]['accounted']) == Decimal('0.0002')
+            measured_wait = rows[0]['admission_wait_s']
+            assert measured_wait >= 0
         finally:
             finish.set()
         pending.result(timeout=2)
-    assert b.snapshot()[0]['state'] == 'settled'
+    settled, = b.snapshot()
+    assert settled['state'] == 'settled'
+    assert settled['admission_wait_s'] == measured_wait
 
 
 def test_run_owned_budget_checks_pending_settlement_before_terminal_refusal(tmp_path):
@@ -147,6 +151,23 @@ def test_run_owned_budget_checks_pending_settlement_before_terminal_refusal(tmp_
             queued.result(timeout=2)
     assert b.health()['budget_blocked']
     assert len(b.snapshot()) == 1
+
+
+def test_incremental_snapshot_preserves_order_and_scope_for_older_pending_ids(tmp_path):
+    b = budget(tmp_path / 'ledger.sqlite3')
+    reply = b'{"usage":{"cost":0.00001,"prompt_tokens":3,"completion_tokens":2}}'
+    def submit(project):
+        b.request(project, {'model': MODEL}, lambda _: (200, reply))
+    for project in ('ours', 'another', 'ours'):
+        submit(project)
+    checkpoint = b.capture(['ours'], 'start')['cursor']
+    submit('ours')
+    submit('another')
+    older, other, omitted, newer, later_other = b.snapshot()
+    pending = [newer['id'], other['id'], older['id'], older['id'], later_other['id'], 'absent']
+    assert b.capture(['ours'], checkpoint, pending)['calls'] == [older, newer]
+    assert b.capture(None, checkpoint, pending)['calls'] == [older, other, newer, later_other]
+    assert b.capture(['ours'], checkpoint, [omitted['id']])['calls'] == [omitted, newer]
 
 
 def test_shutdown_drains_inference_after_client_timeout(tmp_path, monkeypatch):
@@ -436,6 +457,40 @@ def test_real_transport_requires_durable_task_reservation(monkeypatch):
                         lambda *args: pytest.fail('unexpected network call'))
     with pytest.raises(RuntimeError, match='durable run-owned reservation'):
         openrouter_proxy.send_openrouter({}, 'fake-key')
+
+
+@pytest.mark.parametrize('failure', ['client_write_timeout', 'invalid_upstream_frame'])
+def test_started_stream_keeps_valid_prefix_and_accounts_for_the_upstream_result(tmp_path, monkeypatch, failure):
+    import io
+    import socketserver
+    import urllib.request
+    from pacbench import openrouter_proxy
+
+    b = budget(tmp_path / 'ledger.sqlite3', new_run=True)
+    first = b'data: {"choices":[]}\n\n'
+    usage = b'data: {"usage":{"cost":0.00001,"prompt_tokens":3,"completion_tokens":2}}\n\n'
+    class Upstream(io.BytesIO):
+        status = 200
+    tail = usage + b'data: [DONE]\n\n' if failure == 'client_write_timeout' else b'data: invalid\n\n'
+    monkeypatch.setattr(openrouter_proxy, 'open_without_redirect', lambda *a, **kw: Upstream(first + tail))
+    write = socketserver._SocketWriter.write
+    def client_write(stream, data):
+        if failure == 'client_write_timeout' and data == usage:
+            raise TimeoutError('client stopped reading')
+        return write(stream, data)
+    monkeypatch.setattr(socketserver._SocketWriter, 'write', client_write)
+
+    with openrouter_proxy.running_proxy(b, api_key='unused') as access:
+        request = urllib.request.Request(access['url'] + '/p/test/v1/chat/completions',
+            data=json.dumps({'model': MODEL, 'stream': True}).encode(),
+            headers={'Authorization': 'Bearer ' + access['token']})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            assert response.status == 200 and response.read() == first
+    row, = b.snapshot()
+    if failure == 'client_write_timeout':
+        assert row['state'] == 'settled' and Decimal(row['accounted']) == Decimal('0.00001')
+    else:
+        assert row['state'] == 'uncertain' and row['accounted'] == row['reserved']
 
 
 def test_real_stream_forwards_incrementally_and_rejects_wrong_model(monkeypatch, tmp_path):

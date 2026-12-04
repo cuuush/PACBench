@@ -120,7 +120,7 @@ def make_server(port, token, api_key, budget, *, send=None):
                         streaming_started = True
                     self.wfile.write(chunk)
                     self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError):
+                except (ConnectionError, TimeoutError):
                     # Keep collecting the upstream result for accounting even
                     # after a native client gives up. Never resend the request.
                     client_closed = True
@@ -135,25 +135,22 @@ def make_server(port, token, api_key, budget, *, send=None):
                                                                  stream_callback=forward))
                 status, data = budget.request(match.group(1), body, sender,
                                               peer_ports=(self.client_address[1], self.server.server_port))
-                if streaming_started or client_closed:
-                    return
-                return self._reply(status, data, stream=bool(body.get('stream')))
             except BudgetRefused as exc:
                 if str(exc) == 'upstream_payment_required':
-                    return self._reply(402, b'{"error":{"type":"upstream_payment_required"}}')
-                # A request that cannot fit the run cap cannot recover by retrying.
-                return self._reply(402, b'{"error":{"type":"budget_refused","code":"insufficient_quota",'
-                                        b'"message":"This request exceeds the PACBench run spending limit."}}')
+                    status, data = 402, b'{"error":{"type":"upstream_payment_required"}}'
+                else:
+                    status, data = 402, (b'{"error":{"type":"budget_refused","code":"insufficient_quota",'
+                                         b'"message":"This request exceeds the PACBench run spending limit."}}')
             except AuthBlocked:
-                return self._reply(403, b'{"error":{"type":"upstream_auth_blocked"}}')
+                status, data = 403, b'{"error":{"type":"upstream_auth_blocked"}}'
             except ProjectClosed as exc:
-                return self._reply(410, json.dumps({'error': {'type': str(exc)}}).encode())
-            except (ValueError, TypeError, json.JSONDecodeError):
-                return self._reply(400, b'{"error":"request_or_budget_rejected"}')
+                status, data = 410, json.dumps({'error': {'type': str(exc)}}).encode()
+            except (ValueError, TypeError):
+                status, data = 400, b'{"error":"request_or_budget_rejected"}'
             except Exception:
-                if streaming_started or client_closed:
-                    return
-                return self._reply(502, b'{"error":"upstream_unavailable"}')
+                status, data = 502, b'{"error":"upstream_unavailable"}'
+            if not streaming_started and not client_closed:
+                self._reply(status, data, stream=status == 200 and bool(body.get('stream')))
 
         def _reply(self, status, data, stream=False):
             try:
@@ -162,7 +159,7 @@ def make_server(port, token, api_key, budget, *, send=None):
                 self.send_header('Content-Length', str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
-            except (BrokenPipeError, ConnectionResetError):
+            except (ConnectionError, TimeoutError):
                 pass
 
     class TaskHTTPServer(ThreadingHTTPServer):

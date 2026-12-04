@@ -150,3 +150,75 @@ def test_cli_serializes_half_credit_and_never_overwrites_evidence(tmp_path, monk
     with pytest.raises(SystemExit):
         main()
     assert source.read_bytes() == original
+
+
+def test_cli_reads_the_live_ledger_and_matches_its_final_export(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from pacbench.openrouter_route import MODEL
+    from pacbench.run_budget import Budget
+    from pacbench.usage import phase_cost_main
+
+    component = tmp_path / 'week'
+    (component / 'repeat-1/mem0').mkdir(parents=True)
+    (component / 'summary.json').write_text('{"state":"running"}')
+    ledger = tmp_path / 'week.openrouter-private/ledger.sqlite3'
+    budget = Budget(ledger, cap='1', context_tokens=100, prompt_per_million='1',
+                    completion_per_million='2', max_completion_tokens=50, new_run=True)
+    reply = 200, b'{"id":"gen-second","usage":{"cost":0.00001,"prompt_tokens":3,"completion_tokens":2}}'
+    args = {'model': MODEL}
+    budget.request('first', args, lambda _: (200, b'{"usage":{"cost":0.00001,"prompt_tokens":3,"completion_tokens":2}}'))
+    entered, finish = Event(), Event()
+
+    def send(_):
+        entered.set()
+        assert finish.wait(5)
+        return reply
+
+    def report_file(source, name, offset):
+        output = tmp_path / name
+        phase_cost_main(['--ledger', str(source), '--components', str(component),
+                         '--output', str(output), '--since-index', str(offset)])
+        return output
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(budget.request, 'pacbench-judge', args, send)
+        try:
+            assert entered.wait(2)
+            report = json.loads(report_file(ledger, 'live.json', 1).read_text())
+            active, = report['requests']
+            assert active['project'] == 'pacbench-judge' and active['duration_s'] is None
+            assert Decimal(active['admission_wait_s']) >= 0 and active['actual_usd'] is None
+            assert report['shared_judging']['requests_with_admission_wait'] == 1
+        finally:
+            finish.set()
+        assert pending.result()[0] == 200
+
+    export = ledger.with_suffix('.json')
+    assert not export.exists()
+    export.write_text(json.dumps(budget.ledger.state()))
+    after = report_file(ledger, 'settled.json', 0)
+    assert after.read_bytes() == report_file(export, 'exported.json', 0).read_bytes()
+    missing_id, settled = json.loads(after.read_text())['requests']
+    assert missing_id['actual_usd'] is None
+    assert settled['state'] == 'settled' and settled['duration_s'] is not None
+    assert settled['actual_usd'] == '0.00001'
+    assert settled['cost_receipts'] == [{'source': 'openrouter.usage.cost', 'generation_id': 'gen-second', 'usd': '0.00001'}]
+    assert settled['admission_wait_s'] == active['admission_wait_s']
+
+
+def test_streamed_receipts_preserve_conflicts_and_require_completion(tmp_path):
+    from pacbench.openrouter_route import MODEL
+    from pacbench.run_budget import Budget
+
+    ledger = Budget(tmp_path / 'ledger.sqlite3', cap='1', context_tokens=100, prompt_per_million='1',
+                    completion_per_million='2', max_completion_tokens=50, new_run=True)
+    frames = (b'data: {"id":"gen-stream","usage":{"cost":0.00001}}\n\n'
+              b'data: {"id":"gen-stream","usage":{"cost":0.00002,"prompt_tokens":3,"completion_tokens":2}}\n\n')
+    for ending in (b'data: [DONE]\n\n', b''):
+        ledger.request('judge', {'model': MODEL, 'stream': True}, lambda _: (200, frames + ending))
+    complete, truncated = map(request_record, ledger.ledger.state()['calls'])
+    assert complete['receipt_conflict'] and complete['actual_usd'] is None
+    assert [r['usd'] for r in complete['cost_receipts']] == ['0.00001', '0.00002']
+    assert truncated['state'] == 'uncertain' and not truncated['cost_receipts']

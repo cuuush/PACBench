@@ -85,10 +85,11 @@ class Ledger:
 
     def capture(self, projects, cursor=None, pending=()):
         """A turn reads its new calls plus any older calls that could still settle."""
+        projects = set(projects or ())
         with closing(self.connect()) as db:
             db.execute('BEGIN')
             clauses, args = [], []
-            capture = {}
+            capture = {'calls': []}
             if projects:
                 clauses.append('project IN (' + ','.join('?' for _ in projects) + ')')
                 args.extend(projects)
@@ -99,15 +100,19 @@ class Ledger:
                 after = int(cursor)
                 if not 0 <= after < 2**63:
                     raise ValueError('Invalid usage cursor')
-                changed = 'rowid > ?'
+                clauses.append('rowid > ?')
                 args.append(after)
                 if pending:
-                    changed += ' OR id IN (' + ','.join('?' for _ in pending) + ')'
-                    args.extend(pending)
-                clauses.append('(' + changed + ')')
+                    # A single OR can make SQLite rescan all calls for a project.
+                    # Older IDs and the new rowid range are disjoint and already ordered.
+                    pending = tuple(pending)
+                    marks = ','.join('?' for _ in pending)
+                    older = db.execute(f'SELECT rowid, project, data FROM calls WHERE id IN ({marks}) ORDER BY rowid', pending)
+                    capture['calls'].extend(json.loads(data) for seq, project, data in older
+                                            if seq <= after and (not projects or project in projects))
             where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
             rows = db.execute('SELECT data FROM calls' + where + ' ORDER BY rowid', args)
-            capture['calls'] = [json.loads(data) for data, in rows]
+            capture['calls'].extend(json.loads(data) for data, in rows)
             return capture
 
     def state(self):

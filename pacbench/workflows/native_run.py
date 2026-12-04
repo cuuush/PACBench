@@ -72,8 +72,18 @@ def check_provider_health(root, env):
         raise RuntimeError(health['reason'])
 
 
+def pending_sources(timeline, at, ingested):
+    """Ordered timelines can skip exactly the prefix whose native writes succeeded."""
+    if timeline.in_finish_order:
+        count = timeline.ready_count(datetime.fromisoformat(at))
+        return timeline.rows[len(ingested):count]
+    return timeline.ready(at)
+
+
 def ingest_pending(needed, ingested, failed_batches, output, root, provider, env, timezone, stop_file):
     """Save each native receipt before checking readiness, health or an operator stop."""
+    if not needed:
+        return
     from pacbench.workflows.delivery import ingest_day
 
     completed = set(ingested)
@@ -319,10 +329,11 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
         save(root / "tool-policy.json", policy)
         ingested=[]
         failed_batches=set()
+        timeline = source_timelines[provider]
         def import_before_check(row, directory):
             check_stop(stop_file)
             check_provider_health(root, env)
-            needed = source_timelines[provider].ready(row['at'])
+            needed = pending_sources(timeline, row['at'], ingested)
             if simulated:
                 env['PACBENCH_CLOCK_HORIZON'] = row['at']
                 later = next_times.get(datetime.fromisoformat(row['at']))

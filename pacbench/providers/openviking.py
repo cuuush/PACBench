@@ -509,7 +509,7 @@ def resume(output, *, max_messages=4500, question_dir=None):
         def before_check(row, directory):
             check_stop(stop_file)
             check_provider_health(root, env)
-            ingest_pending(report['ingestion_schedule'], ingested, failed_batches, output, root,
+            ingest_pending(report['ingestion_schedule'][len(ingested):], ingested, failed_batches, output, root,
                            'openviking', env, report['process_timezone'], stop_file)
             if not (root/'pre-recall-isolation.json').exists():record_recall_isolation(root)
             ensure_ready('openviking',row,checks_by_id,plan['context'],root,env,directory)

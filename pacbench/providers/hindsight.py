@@ -285,7 +285,7 @@ def check_canary(root):
     return audit.bindings
 
 
-def hindsight_model_settings(run_id: str, model: str, base: str, key: str) -> tuple[dict, dict]:
+def hindsight_model_settings(run_id: str, model: str, base: str, key: str, *, fresh_public_run=False) -> tuple[dict, dict]:
     """Use Hindsight's native OpenAI transport for DeepSeek, Meta for Spark."""
     from pacbench.openrouter_route import MODEL as OPENROUTER_MODEL
     provider = 'openai' if model == OPENROUTER_MODEL else 'meta'
@@ -297,11 +297,15 @@ def hindsight_model_settings(run_id: str, model: str, base: str, key: str) -> tu
            'HINDSIGHT_API_LLM_PROVIDER': provider, 'HINDSIGHT_API_ENABLE_API_KEY_AUTH': 'false'}
     if model == OPENROUTER_MODEL:
         env['HINDSIGHT_API_LLM_TIMEOUT']='300'
+        # The optional "Say 'ok'" request only logs a warning on failure. Native
+        # batch mode also uses this startup step to check backend compatibility.
+        if fresh_public_run and os.getenv('HINDSIGHT_API_RETAIN_BATCH_ENABLED', 'false').lower() != 'true':
+            env['HINDSIGHT_API_SKIP_LLM_VERIFICATION'] = os.getenv('HINDSIGHT_API_SKIP_LLM_VERIFICATION', 'true')
     return config, env
 
 
 def _hindsight_plan(root, model, base, key):
-    config, env = hindsight_model_settings('plan', model, base, key)
+    config, env = hindsight_model_settings('plan', model, base, key, fresh_public_run=True)
     return {'config': config, 'environment': env}
 
 
@@ -329,7 +333,8 @@ def _provision_hindsight(arm):
     configured_model=model if model!='unconfigured' else 'muse-spark-1.3-contributor'
     folder=home/'hindsight'
     folder.mkdir(exist_ok=resume)
-    hindsight_config, hindsight_env = hindsight_model_settings(run_id, configured_model, base, key)
+    hindsight_config, hindsight_env = hindsight_model_settings(
+        run_id, configured_model, base, key, fresh_public_run=arm.inference_route == 'openrouter' and not resume)
     if resume:
         retained=json.loads((folder/'config.json').read_text())
         if any(retained.get(k)!=v for k,v in hindsight_config.items()):raise ValueError('Retained Hindsight profile/model differs')
@@ -371,6 +376,8 @@ finally:p.close()
                         env={**os.environ,**env,'HERMES_HOME':str(home.resolve())},
                         cwd=harness.ISOLATED_TREE,capture_output=True,text=True,timeout=startup_timeout)
     save(root/'native-bank-setup.json',{'route':'Self-hosted Hindsight native server; create_bank defaults; no starter facts',
+         'startup_llm_ping_enabled':env.get('HINDSIGHT_API_SKIP_LLM_VERIFICATION',
+             os.getenv('HINDSIGHT_API_SKIP_LLM_VERIFICATION','false')).lower() != 'true',
          'returncode':proc.returncode,'stdout':proc.stdout.replace(key,'<gateway-token>'),
          'stderr':proc.stderr.replace(key,'<gateway-token>')})
     if proc.returncode:raise RuntimeError('Hindsight empty-bank setup failed; inspect native-bank-setup.json')

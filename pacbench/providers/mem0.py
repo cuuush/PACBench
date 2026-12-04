@@ -64,21 +64,9 @@ def _provision_mem0(arm):
     identity = "pacbench-" + arm.root_hash[:24]
     extraction_url = arm.memory_url
     configured_model = model if model != "unconfigured" else os.environ.get("MODEL", "muse-spark-1.3-contributor")
-    # Invoke the documented agent-driven OSS setup, not a custom SDK shim.
-    command = [str(harness.ISOLATED_BIN), "memory", "setup", "mem0", "--mode", "oss",
-               "--oss-llm", "openai", "--oss-llm-model", configured_model,
-               "--oss-llm-url", extraction_url, "--oss-embedder", "ollama",
-               "--oss-embedder-model", "nomic-embed-text", "--oss-embedder-url", "http://127.0.0.1:11435",
-               "--oss-vector", "qdrant", "--oss-vector-path", str((root / "qdrant").resolve()),
-               "--user-id", identity]
-    proc = subprocess.run(command, env={**os.environ, **env, "HERMES_HOME": str(home.resolve())},
-                          capture_output=True, text=True, timeout=90)
-    save(root / "native-setup.json", {"command": command, "returncode": proc.returncode,
-                                     "stdout": proc.stdout, "stderr": proc.stderr})
-    if proc.returncode or not (home / "mem0.json").exists():
-        # The pinned top-level argparse rejects flags documented by its plugin.
-        # Use the README's manual mem0.json path and the plugin's own config builder.
-        builder = '''
+    # Use the pinned plugin's documented OSS builder directly. The top-level
+    # Hermes argument parser rejects these plugin-specific setup flags.
+    builder = '''
 import json,sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[4])
@@ -89,18 +77,18 @@ flags=json.loads(sys.argv[1])
 oss,_=build_oss_config(flags)
 Mem0MemoryProvider().save_config({"mode":"oss","user_id":sys.argv[2],"oss":oss},sys.argv[3])
 '''
-        flags = {"oss_llm": "openai", "oss_llm_model": configured_model,
-                 "oss_llm_url": extraction_url, "oss_embedder": "ollama",
-                 "oss_embedder_model": "nomic-embed-text", "oss_embedder_url": "http://127.0.0.1:11435",
-                 "oss_vector": "qdrant", "oss_vector_path": str((root / "qdrant").resolve())}
-        proc = subprocess.run([str(harness.ISOLATED_BIN.parent / "python"), "-c", builder,
-                               json.dumps(flags), identity, str(home.resolve()), str(harness.REPO)],
-                              env={**os.environ, **env, "HERMES_HOME": str(home.resolve())},
-                              cwd=harness.ISOLATED_TREE, capture_output=True, text=True, timeout=30)
-        save(root / "native-manual-setup.json", {"route": "README manual OSS mem0.json",
-             "flags": flags, "returncode": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr})
-        if proc.returncode or not (home / "mem0.json").exists():
-            raise RuntimeError("documented manual Mem0 setup failed; see native-manual-setup.json")
+    flags = {"oss_llm": "openai", "oss_llm_model": configured_model,
+             "oss_llm_url": extraction_url, "oss_embedder": "ollama",
+             "oss_embedder_model": "nomic-embed-text", "oss_embedder_url": "http://127.0.0.1:11435",
+             "oss_vector": "qdrant", "oss_vector_path": str((root / "qdrant").resolve())}
+    proc = subprocess.run([str(harness.ISOLATED_BIN.parent / "python"), "-c", builder,
+                           json.dumps(flags), identity, str(home.resolve()), str(harness.REPO)],
+                          env={**os.environ, **env, "HERMES_HOME": str(home.resolve())},
+                          cwd=harness.ISOLATED_TREE, capture_output=True, text=True, timeout=30)
+    save(root / "native-manual-setup.json", {"route": "README manual OSS mem0.json",
+         "flags": flags, "returncode": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr})
+    if proc.returncode or not (home / "mem0.json").exists():
+        raise RuntimeError("documented manual Mem0 setup failed; see native-manual-setup.json")
     config = json.loads((home / "mem0.json").read_text())
     # README recommends 6000 characters for 8k-context embedders.
     from pacbench.gateway_client import validate_route

@@ -26,7 +26,9 @@ def test_offline_plans_are_inert_and_have_exact_route(tmp_path, monkeypatch, pro
     assert BASE in json.dumps(plan['native_settings'])
 
 
-def test_native_model_configuration_matches_real_setup_fields(tmp_path):
+def test_native_model_configuration_matches_real_setup_fields(tmp_path, monkeypatch):
+    monkeypatch.delenv('HINDSIGHT_API_RETAIN_BATCH_ENABLED', raising=False)
+    monkeypatch.delenv('HINDSIGHT_API_SKIP_LLM_VERIFICATION', raising=False)
     memcal = provider_setup.openrouter_provider_plan('memcal', tmp_path)['native_settings']
     assert all(memcal['MEMCAL_' + name + '_MODEL'] == MODEL for name in ('PROPOSE', 'SWEEP', 'MATCH'))
     assert memcal['MEMCAL_LLM_PROVIDER'] == 'openai-compatible'
@@ -34,6 +36,11 @@ def test_native_model_configuration_matches_real_setup_fields(tmp_path):
     assert hindsight['config']['mode'] == 'local_external'
     assert hindsight['config']['llm_provider'] == hindsight['environment']['HINDSIGHT_API_LLM_PROVIDER'] == 'openai'
     assert hindsight['environment']['HINDSIGHT_API_LLM_TIMEOUT']=='300'
+    assert hindsight['environment']['HINDSIGHT_API_SKIP_LLM_VERIFICATION'] == 'true'
+    monkeypatch.setenv('HINDSIGHT_API_SKIP_LLM_VERIFICATION', 'false')
+    assert provider_setup.openrouter_provider_plan('hindsight', tmp_path)['native_settings']['environment']['HINDSIGHT_API_SKIP_LLM_VERIFICATION'] == 'false'
+    monkeypatch.setenv('HINDSIGHT_API_RETAIN_BATCH_ENABLED', 'true')
+    assert 'HINDSIGHT_API_SKIP_LLM_VERIFICATION' not in provider_setup.openrouter_provider_plan('hindsight', tmp_path)['native_settings']['environment']
     spark_config, spark_env = hindsight_model_settings('test', 'muse-spark-1.3-contributor', BASE, 'local')
     assert spark_config['llm_provider'] == spark_env['HINDSIGHT_API_LLM_PROVIDER'] == 'meta'
     mem0 = provider_setup.openrouter_provider_plan('mem0', tmp_path)['native_settings']

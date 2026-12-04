@@ -5,7 +5,9 @@ import ast
 import hashlib
 import json
 import os
+import socket
 import subprocess
+import time
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
@@ -124,64 +126,6 @@ def stop_arm_model_work(root):
             raise UnverifiedShutdown('Run-owned native shutdown incomplete after the process stopped')
         raise RuntimeError('Run-owned native shutdown incomplete; inspect shutdown-observation.json')
     return record
-
-
-PROBE = '''
-import json, sys, inspect, hashlib
-from pathlib import Path
-from plugins.memory import load_memory_provider
-p = load_memory_provider(sys.argv[1], register_skills=False)
-if p is None:
-    result = {"available": False, "reason": "native provider failed to load", "tools": []}
-else:
-    available = p.is_available()
-    result = {"available": available,
-              "reason": "" if available else (p.unavailable_reason() or "native setup incomplete"),
-              "tools": [s.get("name", s.get("function", {}).get("name"))
-                        for s in p.get_tool_schemas()]}
-    location = inspect.getsourcefile(type(p))
-    result['loaded_native_provider'] = p.name
-    result['loaded_provider_module'] = location
-    result['loaded_source_sha256'] = hashlib.sha256(Path(location).read_bytes()).hexdigest() if location else None
-print(json.dumps(result))
-'''
-
-
-READ_ONLY_SMOKE = '''
-import json, sys
-from hermes_constants import get_hermes_home
-from plugins.memory import load_memory_provider
-p = load_memory_provider(sys.argv[1], register_skills=False)
-p.initialize("pacbench-read-only-smoke", hermes_home=str(get_hermes_home()), platform="cli")
-# A native async initializer must finish before the capability smoke dispatch.
-# Same bounded readiness check for any provider exposing an initialization thread.
-thread = getattr(p, "_init_thread", None)
-if thread is not None:
-    thread.join(timeout=30)
-try:
-    if p.name == "memtensor":
-        tool, args = "memos_skill_list", {}
-        output = p.handle_tool_call(tool,args)
-    elif p.name == "cognee":
-        tool, args = None, {}
-        output = json.dumps({"success": p._is_usable(),
-            "mode": "native read-only dataset inventory",
-            "datasets": p._backend.list_datasets(timeout=10)})
-    elif p.name == "reme":
-        tool, args = None, {}
-        # Native initialize completed the HTTP health check. This provider
-        # intentionally offers no model tools; do not invent a smoke tool.
-        output = json.dumps({"success": p._backend_available is True,
-                             "mode": "native health; automatic-prefetch-only"})
-    else:
-        tool = {"holographic": "fact_store", "memcal": "memcal_list_days", "mem0": "mem0_search", "hindsight":"hindsight_recall", "openviking":"viking_search", "supermemory":"supermemory-profile", "honcho":"honcho_profile"}[p.name]
-        args = ({"action": "list"} if p.name == "holographic" else
-                {"query": "native read-only capability check"} if p.name in {"mem0","hindsight","openviking"} else {})
-        output = p.handle_tool_call(tool, args)
-    print(json.dumps({"tool": tool, "arguments": args, "output": output}))
-finally:
-    p.shutdown()
-'''
 
 
 def catalog_migrated_providers() -> set[str]:
@@ -394,32 +338,41 @@ def probe(root: Path, provider: str, env: dict, *, smoke: bool = False, smoke_ti
         child_env['PACBENCH_NOW'] = clock.now().isoformat()
         child_env = clock.python_environment(child_env)
         child_env['PACBENCH_PYTHON_CLOCK_ROLE']='probe'
+    run_smoke = smoke and provider in ISOLATED_PROVIDERS
+    result = {}
     try:
-        proc = subprocess.run(
-            [str(harness.ISOLATED_BIN.parent / "python"), "-c", PROBE, native_provider_name(provider)],
-            cwd=harness.ISOLATED_TREE, env=child_env, text=True,
-            capture_output=True, timeout=60)
-        result = json.loads(proc.stdout.splitlines()[-1])
-        if proc.returncode:
-            raise ValueError("probe process failed")
-    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as exc:
-        result = {"available": False, "reason": f"native probe failed: {type(exc).__name__}",
-                  "tools": []}
-    result["provider"] = provider
-    result["live_verified"] = False
+        reader, writer = socket.socketpair()
+        with reader, writer, reader.makefile('r', encoding='utf-8') as receipts:
+            command = [str(harness.ISOLATED_BIN.parent / "python"), str(Path(__file__).with_name('native_probe.py')),
+                       native_provider_name(provider), str(writer.fileno()), 'smoke' if run_smoke else 'inventory']
+            with subprocess.Popen(command, cwd=harness.ISOLATED_TREE, env=child_env, pass_fds=(writer.fileno(),),
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as process:
+                writer.close()
+                try:
+                    deadline = time.monotonic() + 60
+                    reader.settimeout(60)
+                    result = json.loads(receipts.readline())
+                    if run_smoke and result['available']:
+                        if smoke_timeout_s <= 0:
+                            raise TimeoutError
+                        deadline = time.monotonic() + smoke_timeout_s
+                        reader.settimeout(smoke_timeout_s)
+                        result['read_only_smoke'] = json.loads(receipts.readline())
+                    if process.wait(timeout=max(0, deadline - time.monotonic())):
+                        raise ValueError("native probe process failed")
+                except BaseException:
+                    process.kill()
+                    raise
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        error = ('TimeoutExpired' if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired))
+                 else 'ValueError' if isinstance(exc, ValueError) else type(exc).__name__)
+        if run_smoke and result.get('available'):
+            result['read_only_smoke'] = {'error': error}
+        else:
+            result = {'available': False, 'reason': f'native probe failed: {error}', 'tools': []}
+    result.update(provider=provider, live_verified=False)
     if provider not in ISOLATED_PROVIDERS:
-        result["execution_blocker"] = "run-owned backend/remote namespace not configured"
-    if smoke and result["available"] and provider in ISOLATED_PROVIDERS:
-        try:
-            proc = subprocess.run(
-                [str(harness.ISOLATED_BIN.parent / "python"), "-c", READ_ONLY_SMOKE, native_provider_name(provider)],
-                cwd=harness.ISOLATED_TREE, env=child_env, text=True,
-                capture_output=True, timeout=smoke_timeout_s)
-            if proc.returncode:
-                raise ValueError("native smoke failed")
-            result["read_only_smoke"] = json.loads(proc.stdout.splitlines()[-1])
-        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as exc:
-            result["read_only_smoke"] = {"error": type(exc).__name__}
+        result['execution_blocker'] = 'run-owned backend/remote namespace not configured'
     return result
 
 

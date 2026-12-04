@@ -582,6 +582,7 @@ def test_readiness_prepares_each_provider_batch_once(monkeypatch, days):
 
     from pacbench.workflows import delivery as ingestion
     from pacbench.providers import ACTIVE_PROVIDERS
+    from pacbench.workflows.native_run import pending_sources
 
     first = datetime(2026, 10, 5, 20, tzinfo=timezone.utc)
     schedule = [{'id': str(day), 'at': (first + timedelta(days=day)).isoformat()} for day in range(days)]
@@ -599,8 +600,15 @@ def test_readiness_prepares_each_provider_batch_once(monkeypatch, days):
     timelines = source_plan.validate_evaluation_clocks(schedule, ACTIVE_PROVIDERS, questions, 'America/New_York',
                                                      chronological=True)
     for provider in ACTIVE_PROVIDERS:
+        ingested = []
         for index, clock in enumerate(questions):
-            assert timelines[provider].ready(clock) == schedule[:index//7+1]
+            timeline = timelines[provider]
+            expected = schedule[:index//7+1]
+            assert timeline.ready(clock) == expected
+            assert timeline.in_finish_order
+            pending = pending_sources(timeline, clock, ingested)
+            assert list(pending) == expected[len(ingested):]
+            ingested.extend(pending)
     assert len(calls) == len(ACTIVE_PROVIDERS)*days
 
 
@@ -608,6 +616,7 @@ def test_readiness_prepares_each_provider_batch_once(monkeypatch, days):
 @pytest.mark.parametrize('version', ['daily-source-documents-v1', 'daily-source-documents-v2', 'daily-source-documents-v3'])
 def test_prepared_readiness_matches_one_shot_lookup_across_dst(provider, version):
     from pacbench.workflows import delivery as ingestion
+    from pacbench.workflows.native_run import pending_sources
 
     schedule = [
         {'id': 'later', 'at': '2026-11-01T20:00:00-05:00'},
@@ -629,4 +638,5 @@ def test_prepared_readiness_matches_one_shot_lookup_across_dst(provider, version
         else:
             assert timeline.ready(clock) == expected
     assert timeline.ready(final) == schedule
+    assert pending_sources(timeline, final, ['earlier']) == schedule
     assert source_plan.validate_evaluation_clocks([], [provider], [final], zone, version=version)[provider].ready(final) == []

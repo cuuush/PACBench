@@ -133,14 +133,20 @@ def test_honcho_document_receipt_rejects_missing_or_reordered_chunks():
             verify_document(wrong, text, digest, 'day', session, 'user')
 
 
-def test_independent_grade_overlaps_next_native_turn_and_preserves_history(tmp_path):
+@pytest.mark.parametrize('clocked', [False, True])
+def test_independent_grade_overlaps_next_native_turn_and_preserves_history(tmp_path, clocked):
     from tests.test_evaluation import checkpoints, correct_judge
     from pacbench.harness import TurnResult
     from pacbench.workflows.native_run import run_checks
     checks = checkpoints(tmp_path)
+    arm = tmp_path / 'arm'
+    if clocked:
+        arm.mkdir()
+        (arm / 'provider-clock.json').write_text('{}')
     grading_first, answered_second = threading.Event(), threading.Event()
     prompts = []
     def answer(prompt, **kwargs):
+        assert ('on_answer_ready' in kwargs) == (not clocked)
         if prompt == checks[1][1].question:
             assert grading_first.wait(3)
             answered_second.set()
@@ -154,11 +160,39 @@ def test_independent_grade_overlaps_next_native_turn_and_preserves_history(tmp_p
             assert answered_second.wait(3)
         return correct_judge(prompt)
     with ThreadPoolExecutor(3) as pool:
-        result = run_checks(checks, 'shared', tmp_path / 'arm', judge, '', {},
+        result = run_checks(checks, 'shared', arm, judge, '', {},
                             question_dir=tmp_path / 'questions', run_turn=answer,
                             judge_pool=pool, concurrent_judge=judge)
     assert result['state'] == 'diagnostic'
     assert len(prompts) == 2 and checks[0][1].question in prompts[1]
+
+
+def test_clocked_dependency_uses_guarded_judge_before_dispatch(tmp_path):
+    from pacbench.workflows.native_run import run_checks
+    from tests.test_evaluation import checkpoints, correct_judge
+    from tests.test_week import runner_result
+
+    checks = checkpoints(tmp_path)
+    checks[1][0]['requires'] = [checks[0][0]['id']]
+    arm = tmp_path / 'arm'
+    arm.mkdir()
+    (arm / 'provider-clock.json').write_text('{}')
+    events = []
+    def answer(prompt, **kwargs):
+        assert 'on_answer_ready' not in kwargs
+        events.append('answer')
+        return runner_result(prompt, kwargs)
+    def guarded(prompt):
+        events.append('guarded grade')
+        return correct_judge(prompt)
+    def independent(prompt):
+        events.append('independent grade')
+        return correct_judge(prompt)
+    with ThreadPoolExecutor(3) as pool:
+        result = run_checks(checks, 'isolated', arm, guarded, '', {}, question_dir=tmp_path / 'q',
+                            run_turn=answer, judge_pool=pool, concurrent_judge=independent)
+    assert result['state'] == 'diagnostic'
+    assert events == ['answer', 'guarded grade', 'answer', 'independent grade']
 
 
 def test_live_evaluation_survives_interruption_without_rewriting_prior_turns(tmp_path):

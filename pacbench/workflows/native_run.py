@@ -347,9 +347,9 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
                                       diagnostic_version=report['evidence_diagnostic_protocol'])
             # The original combined judge can start at the CLI result while the
             # native gateway drains. Recovery still waits for its verified verdict.
-            # The simulated Honcho clock can exclude judging only after the native
-            # turn closes. Its guarded judge owns that verified idle interval.
-            with (ThreadPoolExecutor(max_workers=3) if inference_route == 'openrouter' and not simulated
+            # Clocked arms defer possible recovery to their guarded judge. Independent
+            # grades may settle during the next native turn.
+            with (ThreadPoolExecutor(max_workers=3) if inference_route == 'openrouter'
                   else nullcontext(None)) as worker:
                 sequence = run_checks(evaluations, evaluation_plan['context'], root, judge, allowlist, env,
                                       question_dir=question_dir, before_check=import_before_check,
@@ -653,6 +653,8 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
     if env.get('PACBENCH_STRICT_MEMORY_ONLY',os.environ.get('PACBENCH_STRICT_MEMORY_ONLY'))=='1':report['strict_memory_protocol']='strict-memory-only-v1'
     root.mkdir(parents=True, exist_ok=True)
     grading_jobs = deque()
+    # A clocked gateway owns simulated time until its native turn closes.
+    preview_grades = judge_pool and not report.get('strict_memory_protocol') and not (root / 'provider-clock.json').exists()
     required_later = {key for row, _, _ in checks for key in [row.get('depends_on'), *row.get('requires', [])] if key}
 
     def finish_grade(row, contract, policy, turn, claims, options, state, generate, evidence):
@@ -773,7 +775,7 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                     check_stop(env.get('PACBENCH_STOP_FILE'))
                     return replies[prompt].result() if prompt in replies else fallback(prompt)
 
-                early = {'on_answer_ready': on_answer_ready} if judge_pool and not report.get('strict_memory_protocol') else {}
+                early = {'on_answer_ready': on_answer_ready} if preview_grades else {}
                 turn = tracked_turn(run_turn, contract.question, usage_path=directory / 'usage.json', at=row['at'],
                     home=root / 'hermes-home', allowlist=allowlist, extra_env=env, timeout_s=turn_timeout_s,
                     session_id=state['session'], session_started_at=state['session_started_at'], **early)

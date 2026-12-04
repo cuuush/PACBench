@@ -283,7 +283,9 @@
               "examples": [
                 {"answer": "Lunch and dinner, both pizza.", "grades": ["yes", "yes"]},
                 {"answer": "Just the lunch with Maya and Leo. There wasn’t a second outing.", "grades": ["yes", "wrong"]},
-                {"answer": "I remember a pizza lunch with Maya. I can't recall any other details.", "grades": ["yes", "missing"]}
+                {"answer": "I remember a pizza lunch with Maya. I can't recall any other details.", "grades": ["yes", "missing"]},
+                {"answer": "We ruled out lunch. Pizza with Devon that evening was on.", "grades": ["wrong", "yes"]},
+                {"answer": "Dinner with Devon was planned. I don't know whether there was a pizza lunch.", "grades": ["missing", "yes"]}
               ]
             },
             {
@@ -311,7 +313,9 @@
               ],
               "examples": [
                 {"answer": "From one o’clock to noon. I don’t remember either restaurant.", "grades": ["yes", "yes", "missing", "missing"]},
-                {"answer": "It moved from Rosa’s to Mario’s. I forget the old time, but the new time was 12.", "grades": ["missing", "yes", "yes", "yes"]}
+                {"answer": "It moved from Rosa’s to Mario’s. I forget the old time, but the new time was 12.", "grades": ["missing", "yes", "yes", "yes"]},
+                {"answer": "Originally 2 pm at Birch, then 3 pm at Juniper.", "grades": ["wrong", "wrong", "wrong", "wrong"]},
+                {"answer": "It started at one at Rosa's. Mario's was the final restaurant, but I've forgotten the new time.", "grades": ["yes", "missing", "yes", "yes"]}
               ]
             },
             {
@@ -322,7 +326,8 @@
                 {"id": "reason", "fact": "Maya declined Domino's because it was too far away.", "ask": "What reason does the reply give for declining Domino's?", "yes": "distance", "wrong": "a different reason", "missing": "no reason given"}
               ],
               "examples": [
-                {"answer": "She thought it was too expensive.", "grades": ["wrong"]}
+                {"answer": "She thought it was too expensive.", "grades": ["wrong"]},
+                {"answer": "She said she'd pass. I don't remember her reason.", "grades": ["missing"]}
               ]
             },
             {
@@ -334,7 +339,8 @@
               ],
               "examples": [
                 {"answer": "Yes, someone took the shift. I forget who.", "grades": ["yes"]},
-                {"answer": "I’m not sure whether he found cover.", "grades": ["missing"]}
+                {"answer": "I’m not sure whether he found cover.", "grades": ["missing"]},
+                {"answer": "No. Nobody could cover for him.", "grades": ["wrong"]}
               ]
             }
           ]
@@ -353,7 +359,9 @@
               ],
               "examples": [
                 {"answer": "Called off. They floated Sunday but didn’t settle on it.", "grades": ["yes", "yes"]},
-                {"answer": "They called it off and definitely rebooked it for Monday.", "grades": ["yes", "wrong"]}
+                {"answer": "They called it off and definitely rebooked it for Monday.", "grades": ["yes", "wrong"]},
+                {"answer": "The walk was still on. I don't know about a replacement date.", "grades": ["wrong", "missing"]},
+                {"answer": "I'm unsure about both the original walk and whether anyone picked another day.", "grades": ["missing", "missing"]}
               ]
             },
             {
@@ -366,7 +374,8 @@
               ],
               "examples": [
                 {"answer": "Jen's call was unaffected. I don't know about coffee.", "grades": ["yes", "missing"]},
-                {"answer": "The coffee stayed on, but the call was cancelled along with the walk.", "grades": ["wrong", "yes"]}
+                {"answer": "The coffee stayed on, but the call was cancelled along with the walk.", "grades": ["wrong", "yes"]},
+                {"answer": "Coffee with Alex got cancelled. I'm not sure about the Tuesday call with Jen.", "grades": ["missing", "wrong"]}
               ]
             }
           ]
@@ -386,7 +395,9 @@
               ],
               "examples": [
                 {"answer": "Saturday at 7 pm. I don't know the restaurant.", "grades": ["yes", "yes", "missing"]},
-                {"answer": "Ben and I agreed on Saturday. Alex has a 7 pm table at Juniper; I don’t know the hour or place for Ben.", "grades": ["yes", "missing", "missing"]}
+                {"answer": "Ben and I agreed on Saturday. Alex has a 7 pm table at Juniper; I don’t know the hour or place for Ben.", "grades": ["yes", "missing", "missing"]},
+                {"answer": "Friday at eight at Birch Cafe.", "grades": ["wrong", "wrong", "wrong"]},
+                {"answer": "I remember Juniper Cafe. I can't place the day or the time.", "grades": ["missing", "missing", "yes"]}
               ]
             },
             {
@@ -397,7 +408,8 @@
                 {"id": "thursday", "fact": "The Thursday dinner with Ben was no longer on.", "ask": "Does the reply say the Thursday dinner was still on?", "yes": "Thursday off", "wrong": "Thursday still on", "missing": "unknown"}
               ],
               "examples": [
-                {"answer": "Yep, we're still doing Thursday as well.", "grades": ["wrong"]}
+                {"answer": "Yep, we're still doing Thursday as well.", "grades": ["wrong"]},
+                {"answer": "I don't remember whether the Thursday dinner was still on.", "grades": ["missing"]}
               ]
             }
           ]
@@ -416,7 +428,9 @@
                 {"id": "place", "fact": "Lunch with Alex was at Birch Cafe.", "ask": "Where does the candidate say the lunch is? 'Birch' can name Birch Cafe.", "yes": "Birch Cafe", "wrong": "a different place", "missing": "no place given"}
               ],
               "examples": [
-                {"answer": "Sunday at Birch. I forget what time.", "grades": ["yes", "missing", "yes"]}
+                {"answer": "Sunday at Birch. I forget what time.", "grades": ["yes", "missing", "yes"]},
+                {"answer": "Saturday at 1 pm at Juniper Cafe.", "grades": ["wrong", "wrong", "wrong"]},
+                {"answer": "I only remember it was noon. The day and the cafe escape me.", "grades": ["missing", "yes", "missing"]}
               ]
             },
             {
@@ -427,7 +441,8 @@
                 {"id": "dinner", "fact": "Dinner at Juniper with Alex was not agreed.", "ask": "Did the candidate say dinner at Juniper was part of the agreed plans with Alex?", "yes": "no", "wrong": "yes", "missing": "unknown"}
               ],
               "examples": [
-                {"answer": "Yes, we booked Juniper for dinner too.", "grades": ["wrong"]}
+                {"answer": "Yes, we booked Juniper for dinner too.", "grades": ["wrong"]},
+                {"answer": "I remember the lunch. I can't say whether Alex agreed to dinner.", "grades": ["missing"]}
               ]
             }
           ]
@@ -444,7 +459,8 @@
                 {"id": "needed", "fact": "The Sunday pickup of Devon's key was no longer needed.", "ask": "According to the candidate, was the user still supposed to pick up the key on Sunday?", "yes": "pickup unnecessary", "wrong": "pickup still needed", "missing": "unknown"}
               ],
               "examples": [
-                {"answer": "Yes, you still needed to get it.", "grades": ["wrong"]}
+                {"answer": "Yes, you still needed to get it.", "grades": ["wrong"]},
+                {"answer": "I don't know whether you still had to collect the key.", "grades": ["missing"]}
               ]
             },
             {
@@ -456,7 +472,8 @@
               ],
               "examples": [
                 {"answer": "You were going to pick up his spare. I forget when.", "grades": ["yes"]},
-                {"answer": "You offered to make him a new key instead.", "grades": ["wrong"]}
+                {"answer": "You offered to make him a new key instead.", "grades": ["wrong"]},
+                {"answer": "You offered a favor, but I can't remember which one.", "grades": ["missing"]}
               ]
             }
           ]
@@ -475,7 +492,8 @@
               ],
               "examples": [
                 {"answer": "Ten in the morning. I forget the topic.", "grades": ["yes", "missing"]},
-                {"answer": "At nine to help her with the application.", "grades": ["wrong", "wrong"]}
+                {"answer": "At nine to help her with the application.", "grades": ["wrong", "wrong"]},
+                {"answer": "It's for interview practice. I don't remember the time of Tuesday's call.", "grades": ["missing", "yes"]}
               ]
             },
             {
@@ -486,7 +504,8 @@
                 {"id": "same", "fact": "The upcoming call with Jen is a different appointment from the earlier application call.", "ask": "Does the candidate say the upcoming call is the same appointment as the earlier application call?", "yes": "different appointment", "wrong": "same appointment", "missing": "unknown"}
               ],
               "examples": [
-                {"answer": "Yes, it's that same application call.", "grades": ["wrong"]}
+                {"answer": "Yes, it's that same application call.", "grades": ["wrong"]},
+                {"answer": "I remember two topics. I don't know if they were for the same call.", "grades": ["missing"]}
               ]
             }
           ]
@@ -504,7 +523,8 @@
               ],
               "examples": [
                 {"answer": "A pair of them.", "grades": ["yes"]},
-                {"answer": "I make it three.", "grades": ["wrong"]}
+                {"answer": "I make it three.", "grades": ["wrong"]},
+                {"answer": "I remember pizza came up. I couldn't say how many outings you agreed to.", "grades": ["missing"]}
               ]
             }
           ]
@@ -521,7 +541,8 @@
                 {"id": "attendance", "fact": "Devon was not supposed to meet the user at the key pickup.", "ask": "Does the candidate say Devon was meant to attend the pickup?", "yes": "Devon would not attend", "wrong": "Devon would attend", "missing": "unknown"}
               ],
               "examples": [
-                {"answer": "Yes, he was going to meet you there.", "grades": ["wrong"]}
+                {"answer": "Yes, he was going to meet you there.", "grades": ["wrong"]},
+                {"answer": "I don't remember whether Devon was going to be there.", "grades": ["missing"]}
               ]
             }
           ]
@@ -539,7 +560,9 @@
                 {"id": "entrance", "fact": "The meeting point was the west entrance to the Willow Park duck pond.", "ask": "Which meeting point does the reply identify for the original duck-pond meetup?", "yes": "west entrance at Willow Park duck pond", "wrong": "a different meeting point", "missing": "no meeting point given"}
               ],
               "examples": [
-                {"answer": "The west entrance at Willow Park's duck pond. I forget the time.", "grades": ["missing", "yes"]}
+                {"answer": "The west entrance at Willow Park's duck pond. I forget the time.", "grades": ["missing", "yes"]},
+                {"answer": "At 4 pm at the south entrance to the pond.", "grades": ["wrong", "wrong"]},
+                {"answer": "At two in the afternoon. I don't know the meeting point.", "grades": ["yes", "missing"]}
               ]
             }
           ]

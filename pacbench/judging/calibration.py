@@ -15,30 +15,39 @@ from pacbench.model_calls import ModelClient
 from pacbench.openrouter_route import ENDPOINT, MODEL
 
 
-def examples(spec, week_start=None):
+def examples(spec, week_start=None, *, question_id=None):
     week = normalize_week(spec, week_start)
     timezone = week.get('timezone', 'America/New_York')
     first = local_clock(week['question_at'], ZoneInfo(timezone) if timezone else None)
     checks = resolve_checks(week, first.isoformat(), timezone)['checks']
     cases = []
     for row, authored in zip(checks, week['checks'], strict=True):
+        if question_id is not None and row['id'] != question_id:
+            continue
         facts = row['facts']
         if not facts or not isinstance(row.get('expect'), str) or not row['expect'].strip():
             raise ValueError(f"{row['id']} needs an example answer in expect and its required facts")
         variants = authored.get('examples', [])
         if not isinstance(variants, list):
             raise ValueError(f"{row['id']} examples must be a list")
+        answers = {}
         for example in [{'answer': row['expect'], 'grades': ['yes'] * len(facts)}, *variants]:
             if (not isinstance(example, dict) or set(example) != {'answer', 'grades'} or
                     not isinstance(example['answer'], str) or not example['answer'].strip() or
                     not isinstance(example['grades'], list) or len(example['grades']) != len(facts) or
                     any(not isinstance(label, str) or label not in VERDICTS for label in example['grades'])):
                 raise ValueError(f"{row['id']} needs an answer and one yes, wrong or missing per fact")
+            answer, grades = example['answer'], example['grades']
+            if answers.setdefault(answer, grades) != grades:
+                raise ValueError(f"{row['id']} assigns conflicting grades to the reply {answer!r}")
+        for answer, grades in answers.items():
             cases.append({'question_id': row['id'], 'question': row['prompt'], 'at': row['at'],
-                          'reference': row['expect'], 'facts': facts, 'answer': example['answer'],
+                          'reference': row['expect'], 'facts': facts, 'answer': answer,
                           **({'choices': row['judge_choices']} if 'judge_choices' in row else {}),
-                          'expected': example['grades']})
+                          'expected': grades})
     if not cases:
+        if question_id is not None:
+            raise ValueError(f'Unknown calibration question {question_id!r}')
         raise ValueError('The spec has no questions to calibrate')
     return cases
 
@@ -47,15 +56,30 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('spec', type=Path)
     parser.add_argument('--week-start')
+    parser.add_argument('--question', metavar='ID', help='show and test the examples for one question')
     parser.add_argument('--output', type=Path, help='new directory for examples and results')
     parser.add_argument('--budget-usd', help='test the examples using a bounded OpenRouter session')
     args = parser.parse_args(argv)
     try:
-        cases = examples(read_spec(args.spec), args.week_start)
+        cases = examples(read_spec(args.spec), args.week_start, question_id=args.question)
     except (OSError, KeyError, TypeError, ValueError) as error:
         parser.error(str(error))
     output = args.output or Path('artifacts/calibrations') / f'{args.spec.stem}-{uuid4().hex}'
     plan = {'spec': str(args.spec), 'cases': cases, 'cases_hash': binding_digest(cases)}
+    covered = {}
+    for case in cases:
+        for index, grade in enumerate(case['expected']):
+            covered.setdefault((case['question_id'], index), set()).add(grade)
+    complete = sum(len(labels) == len(VERDICTS) for labels in covered.values())
+    print(f'{complete}/{len(covered)} facts have examples for yes, wrong and missing.')
+    if args.question:
+        print(cases[0]['question'])
+        for index, fact in enumerate(cases[0]['facts']):
+            missing = [v for v in VERDICTS if v not in covered[args.question, index]]
+            gap = f" (no example for {', '.join(missing)})" if missing else ''
+            print(f'  {index + 1}. {fact}{gap}')
+        for case in cases:
+            print(f"  {case['answer']}  [{', '.join(case['expected'])}]")
     if args.budget_usd is None:
         output.mkdir(parents=True, exist_ok=False)
         save(output / 'examples.json', plan)

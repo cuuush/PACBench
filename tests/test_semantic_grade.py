@@ -464,6 +464,41 @@ def test_calibration_rejects_incomplete_answer_keys_before_model_access():
         examples(spec)
 
 
+def test_calibration_focuses_one_question_and_rejects_conflicting_answer_keys(tmp_path, capsys):
+    from pacbench.__main__ import main
+    from pacbench.judging.calibration import examples
+
+    plan = {'id':'plan', 'prompt':'What am I doing Friday?', 'expect':'Pizza with Devon.',
+            'facts':['Pizza with Devon.'], 'examples':[{'answer':'Pizza with Devon.', 'grades':['yes']}]}
+    street = {'id':'street', 'prompt':'Which street?', 'expect':'Pine.', 'facts':['Pine Street.'],
+              'examples':[{'answer':'Pine.', 'grades':['wrong']}]}
+    spec = {'question_at':'2026-10-05T12:00:00-04:00', 'checks':[plan, street]}
+    path = tmp_path/'spec.json'
+    path.write_text(json.dumps(spec))
+    output = tmp_path/'examples'
+    assert main(['calibrate', str(path), '--question', 'plan', '--output', str(output)]) == 0
+    cases = json.loads((output/'examples.json').read_bytes())['cases']
+    assert [(c['question_id'],c['answer']) for c in cases] == [('plan','Pizza with Devon.')]
+    shown = capsys.readouterr().out
+    assert '0/1 facts' in shown and 'no example for wrong, missing' in shown
+    assert 'Pizza with Devon.  [yes]' in shown
+    with pytest.raises(ValueError, match='street assigns conflicting grades'):
+        examples(spec)
+    with pytest.raises(ValueError, match='Unknown calibration question'):
+        examples(spec, question_id='unknown')
+
+
+def test_pizza_author_examples_exercise_all_three_outcomes_for_every_fact():
+    from pathlib import Path
+    from pacbench.judging.calibration import examples
+    covered = {}
+    for case in examples(json.loads(Path('specs/pizza_week.json').read_bytes())):
+        for field, grade in zip(case['choices'], case['expected'], strict=True):
+            covered.setdefault((case['question_id'], field['id']), set()).add(grade)
+    assert len(covered) == 30
+    assert all(labels == {'yes','wrong','missing'} for labels in covered.values())
+
+
 def test_authored_choices_are_bound_to_their_facts_and_private_answer_keys():
     from pathlib import Path
     from unittest.mock import Mock

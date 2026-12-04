@@ -19,20 +19,6 @@ from pacbench.workflows.progress import process_identity
 
 OBSERVATION_CONDITION = 'Physical Hindsight service clock; authored Hermes observation capped at 60 seconds between admissions'
 
-class NativeFileClient:
-    def __init__(self, client, runner):
-        from types import SimpleNamespace
-
-        def sync(method):
-            return lambda *args, **kwargs: runner.run(method(*args, **kwargs))
-
-        self.retain_files = sync(client.aretain_files)
-        self.documents = SimpleNamespace(
-            list_documents=sync(client.documents.list_documents), get_document=sync(client.documents.get_document))
-        self.operations = SimpleNamespace(
-            get_operation_status=sync(client.operations.get_operation_status), list_operations=sync(client.operations.list_operations))
-
-
 class HindsightAccount(NativeAccount):
     def ask(self, prompt, *, at, session_id, on_return=None, on_trace=None):
         from pacbench.gateway_reuse import atomic

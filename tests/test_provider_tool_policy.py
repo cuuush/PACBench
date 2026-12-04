@@ -90,7 +90,7 @@ def test_attempt_fails_even_if_agent_answers_correctly():
                       policy_blocks=0, latency_s=0, returncode=0, stderr_tail='', raw_events=1)
     enforce_provider_tools(turn, {'PACBENCH_PROVIDER_ONLY': '1',
                                  'PACBENCH_TOOL_ALLOWLIST': 'hindsight_recall'})
-    assert turn.policy_blocks == 1
+    assert turn.policy_blocks == turn.tool_policy_blocks == 1
 
 
 @pytest.mark.parametrize('allowlist,expected',[('hindsight_recall,hindsight_reflect',{'hindsight_recall'}),('',set())])

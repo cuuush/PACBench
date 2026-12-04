@@ -213,6 +213,23 @@ def correct_judge(prompt):
     return json.dumps({'verdicts': [{'id': c['id'], 'verdict': 'correct', 'reason': 'Synthetic harness judgment.'} for c in claims], 'recovery':[{'id':c['id'],'kind':'provided','reason':'Synthetic classification.'} for c in claims]})
 
 
+@pytest.mark.parametrize(('tool_blocks', 'expected'), [(0, 'ungraded'), (1, 'failed'), (None, 'failed')])
+def test_native_verification_failure_is_distinct_from_a_tool_denial(tmp_path, tool_blocks, expected):
+    def runner(prompt, **kw):
+        return TurnResult(prompt=prompt, at=kw['at'], answer='', tool_calls=[], tool_results=[],
+                          policy_blocks=1, tool_policy_blocks=tool_blocks, latency_s=0, returncode=1,
+                          stderr_tail='', raw_events=0, clock_context={'state':'fail'})
+    def judge(_):
+        pytest.fail('An unverified turn reached the judge')
+    result = run_checks(checkpoints(tmp_path)[:1], 'isolated', tmp_path/'arm', judge, '', {},
+                        question_dir=tmp_path/'questions', run_turn=runner, budget_snapshot=lambda: {'projects': []})
+    check, = result['checks']
+    assert check['state'] == expected
+    assert check['verdict'] == (None if tool_blocks == 0 else 'fail')
+    if tool_blocks == 0:
+        assert check['error_type'] == 'native_verification'
+
+
 @pytest.mark.parametrize('context', ['shared', 'isolated'])
 @pytest.mark.parametrize('clock_protocol', ['user-clock-prefix-v1', 'ephemeral-system-clock-v2'])
 def test_sequence_continuity_and_source_access_cannot_be_laundered(tmp_path, context, clock_protocol):

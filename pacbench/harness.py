@@ -77,6 +77,7 @@ class TurnResult:
     timed_out: bool = False
     wall_deadline_s: float | None = None
     lifecycle_timing: dict | None = None
+    tool_policy_blocks: int | None = None  # Older receipts combine tool denials with verification failures.
 
 
 def _check_paths(home: Path) -> None:
@@ -499,6 +500,8 @@ def enforce_provider_tools(turn: TurnResult, env: dict) -> None:
     forbidden = [c for c in turn.tool_calls if c.get("name") not in allowed or
                  source_read_blocked(c.get("name"),c.get("input",c.get("arguments",{})),rules)]
     turn.policy_blocks = max(turn.policy_blocks, len(forbidden))
+    if forbidden:
+        turn.tool_policy_blocks = max(getattr(turn, 'tool_policy_blocks', 0) or 0, len(forbidden))
 
 
 def _recover_tool_results(turn: TurnResult, state_db: Path) -> None:
@@ -623,7 +626,7 @@ def _parse_turn(prompt: str, at: str, proc: subprocess.CompletedProcess,
     stderr_lines = stderr_text.splitlines()
     return TurnResult(prompt=prompt, at=at, answer="\n".join(answer_parts),
                       tool_calls=tool_calls, tool_results=tool_results,
-                      policy_blocks=blocks,
+                      policy_blocks=blocks, tool_policy_blocks=blocks,
                       latency_s=round(latency, 2), returncode=proc.returncode,
                       stderr_tail="\n".join(stderr_lines[-8:]),
                       stderr_full=stderr_text,

@@ -790,7 +790,10 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                     item.update(reason='Hermes turn exceeded real-time deadline',error_type='execution_timeout')
                     state['failed'] = row['id']
                 elif turn.policy_blocks:
-                    item.update(state='failed', verdict='fail', reason='Disallowed tool attempted')
+                    if getattr(turn, 'tool_policy_blocks', None) == 0:
+                        item.update(error_type='native_verification', reason='Native session, clock or model input could not be verified')
+                    else:
+                        item.update(state='failed', verdict='fail', reason='Disallowed tool attempted')
                     state['failed'] = row['id']
                 elif (turn.returncode or not turn.answer.strip() or not turn.session_id or
                         state['session'] and turn.session_id != state['session']):

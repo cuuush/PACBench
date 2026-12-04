@@ -14,11 +14,14 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import time
+from collections import deque
 from datetime import datetime, timezone
+from io import TextIOWrapper
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -402,10 +405,11 @@ def capture_prefetch(turn: TurnResult, path: Path, before: bytes) -> list:
     if not turn.session_id:
         return []
     try:
-        current = path.read_bytes()
-        if not current.startswith(before):
-            return []
-        rows = [json.loads(line) for line in current[len(before):].decode().splitlines()]
+        with path.open('rb') as stream:
+            if stream.read(len(before)) != before:
+                return []
+            with TextIOWrapper(stream, encoding='utf-8') as appended:
+                rows = [json.loads(line) for line in appended]
         matches = [row for row in rows if isinstance(row, dict) and
                    row.get('session_id') == turn.session_id and row.get('query') == turn.prompt]
         if len(matches) == 1 and isinstance(matches[0].get('prefetch'), str):
@@ -545,11 +549,21 @@ def _parse_turn(prompt: str, at: str, proc: subprocess.CompletedProcess,
     session_in: int | None = None
     session_out: int | None = None
     native_result_duration_s: float | None = None
-    stdout_text = proc.stdout or ""
+    stdout_tail = deque(maxlen=60)
+    fallback = ""
     stderr_text = proc.stderr or ""
-    for line in stdout_text.splitlines():
-        line = line.strip()
+    # Iterate physical lines without copying the entire stream into a list.
+    # Unicode paragraph separators belong to the answer or tool result.
+    stdout = (proc.stdout or "").replace("\r\n", "\n").replace("\r", "\n")
+    for record in re.finditer(r".+", stdout):
+        raw_line = record[0]
+        line = raw_line.strip()
+        if not line:
+            continue
+        stdout_tail.append(raw_line)
         if not line.startswith("{"):
+            if "tirith security scanner" not in line:
+                fallback = line
             continue
         try:
             event = json.loads(line)
@@ -607,31 +621,15 @@ def _parse_turn(prompt: str, at: str, proc: subprocess.CompletedProcess,
                                 for p in text)
             if text:
                 answer_parts.append(str(text))
-    if result_text:
-        answer_parts = [result_text]
-    elif text_deltas and not answer_parts:
-        answer_parts = ["".join(text_deltas)]
-    if not answer_parts:
-        # Fall back to the last non-JSON line (quiet text mode still prints it).
-        # Skip harness warnings (e.g. the tirith notice), which are not answers.
-        for line in reversed(stdout_text.splitlines()):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("{"):
-                continue
-            if "tirith security scanner" in stripped:
-                continue
-            answer_parts.append(stripped)
-            break
-    stdout_tail = "\n".join(
-        [ln for ln in stdout_text.splitlines() if ln.strip()][-60:])
+    answer = result_text or "\n".join(answer_parts) or "".join(text_deltas) or fallback
     stderr_lines = stderr_text.splitlines()
-    return TurnResult(prompt=prompt, at=at, answer="\n".join(answer_parts),
+    return TurnResult(prompt=prompt, at=at, answer=answer,
                       tool_calls=tool_calls, tool_results=tool_results,
                       policy_blocks=blocks, tool_policy_blocks=blocks,
                       latency_s=round(latency, 2), returncode=proc.returncode,
                       stderr_tail="\n".join(stderr_lines[-8:]),
                       stderr_full=stderr_text,
-                      stdout_tail=stdout_tail,
+                      stdout_tail="\n".join(stdout_tail),
                       session_input_tokens=session_in,
                       session_output_tokens=session_out,
                       native_result_duration_s=native_result_duration_s,

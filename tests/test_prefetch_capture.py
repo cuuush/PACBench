@@ -44,6 +44,23 @@ def test_rotated_trace_does_not_prove_current_context(tmp_path):
     assert turn.prefetch_context is None
 
 
+def test_unicode_separators_in_answers_and_native_evidence(tmp_path):
+    text = 'Lunch\u2028with Maya\u0085and Leo.\u2029Dinner with Devon.'
+    events = [{'type': 'tool_result', 'tool': 'search', 'result': text},
+              {'type': 'result', 'session_id': 'current', 'text': text, 'tokens': {'output': 17}}]
+    lines = [json.dumps(event, ensure_ascii=False) for event in events]
+    proc = subprocess.CompletedProcess([], 0, stdout='\r\n'.join(lines), stderr='')
+    turn = harness._parse_turn('Friday?', 'now', proc, 1)
+    assert (turn.answer, turn.session_id, turn.session_output_tokens, turn.raw_events) == (text, 'current', 17, 2)
+    assert turn.tool_results[0]['text'] == text and turn.stdout_tail == '\n'.join(lines)
+    path = tmp_path/'context.jsonl'
+    before = row(session='previous')
+    hook = {'session_id': 'current', 'query': 'Friday?', 'prefetch': text}
+    path.write_bytes(before + json.dumps(hook, ensure_ascii=False).encode() + b'\r\n')
+    assert capture_prefetch(turn, path, before) == [hook]
+    assert turn.prefetch_context == text
+
+
 @pytest.mark.parametrize('timeout', [False, True])
 def test_run_turn_captures_native_hook_on_both_exit_paths(tmp_path, monkeypatch, timeout):
     monkeypatch.setattr('pacbench.providers.require_live_trials_ready', lambda: None)

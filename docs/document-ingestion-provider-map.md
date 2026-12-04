@@ -76,7 +76,7 @@ monotonic timers remain real. A free direct HTTPS check passed; applying the
 preload library to the HTTPS client instead failed certificate validity checks.
 Actual gateway and CLI adoption is bound to distinct PIDs, process start ticks
 and a per-turn nonce. Its declared `forward-only-natural-startup-prelude-v1`
-condition stages at most 60 seconds before the authored checkpoint, then leaves
+condition starts fresh gateways eight seconds before the authored checkpoint. Historical runs recorded 15- or 60-second startup windows. The harness leaves
 the offset unchanged while the native gateway and CLI run. Native startup hooks
 and caches remain intact. The client waits naturally until the checkpoint;
 actual client submit, gateway receipt, in-transaction admission and committed

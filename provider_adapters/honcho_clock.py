@@ -27,7 +27,7 @@ from pacbench.provider_clock import LIBRARY, LIBRARY_SHA256, LEGACY_LIBRARY_SHA2
 VERSION = 'honcho-wall-clock-v5'
 SUPPORTED = ('honcho-wall-clock-v1','honcho-wall-clock-v2','honcho-wall-clock-v3','honcho-wall-clock-v4', VERSION)
 START_TOLERANCE_S = 5
-STARTUP_LEAD_S = 15
+STARTUP_LEAD_S = 8
 BUSY_FIELDS = ('claims', 'eligible', 'embeddings', 'busy_connections')
 CONFIG = 'provider-clock.json'
 

@@ -352,7 +352,9 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
                                       diagnostic_version=report['evidence_diagnostic_protocol'])
             # The original combined judge can start at the CLI result while the
             # native gateway drains. Recovery still waits for its verified verdict.
-            with (ThreadPoolExecutor(max_workers=3) if inference_route == 'openrouter'
+            # The simulated Honcho clock can exclude judging only after the native
+            # turn closes. Its guarded judge owns that verified idle interval.
+            with (ThreadPoolExecutor(max_workers=3) if inference_route == 'openrouter' and not simulated
                   else nullcontext(None)) as worker:
                 sequence = run_checks(evaluations, evaluation_plan['context'], root, judge, allowlist, env,
                                       question_dir=question_dir, before_check=import_before_check,

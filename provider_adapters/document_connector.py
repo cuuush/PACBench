@@ -753,23 +753,23 @@ def main(args=None):
     provider,src,arm,at,processing_at=args or sys.argv[1:]
     from pacbench.providers import require_not_retired
     require_not_retired(provider)
-    dispatch={'mem0':mem0,'memcal':memcal,'hindsight':hindsight,'openviking':openviking,'supermemory':supermemory,'honcho':honcho}
-    if provider=='reme':
-        from provider_adapters.reme_resource import ingest
-        dispatch['reme']=lambda source,root,at,processing_at:ingest(source,root)
-    if provider=='cognee':
-        from provider_adapters.cognee_documents import ingest
-        dispatch['cognee']=lambda source,root,at,processing_at:ingest(source,root)
-    if provider=='memos':
-        from provider_adapters.reme_memos_documents import ingest
-        def ingest_memos(source,root,at,processing_at):
-            from .memos_semantic_ready import RAW
-            config=json.loads((root/'memos-document-config.json').read_text())
-            return ingest('memos',source,config['endpoint'],memos_condition=config.get('ingestion_condition',RAW),
-                          memos_database=root/'memos-home/data/memos.db')
-        dispatch['memos']=ingest_memos
+    source, root = Path(src), Path(arm)
     try:
-        result=dispatch[provider](Path(src),Path(arm),at,processing_at)
+        if provider == 'reme':
+            from provider_adapters.reme_resource import ingest
+            result = ingest(source, root)
+        elif provider == 'cognee':
+            from provider_adapters.cognee_documents import ingest
+            result = ingest(source, root)
+        elif provider == 'memos':
+            from provider_adapters.reme_memos_documents import RAW, ingest
+            config=json.loads((root/'memos-document-config.json').read_text())
+            result=ingest('memos',source,config['endpoint'],memos_condition=config.get('ingestion_condition',RAW),
+                          memos_database=root/'memos-home/data/memos.db')
+        else:
+            adapters = {'mem0':mem0, 'memcal':memcal, 'hindsight':hindsight, 'openviking':openviking,
+                        'supermemory':supermemory, 'honcho':honcho}
+            result = adapters[provider](source, root, at, processing_at)
     except OperatorStop:
         print(json.dumps({'operator_stop':True}))
         return 75
@@ -778,8 +778,8 @@ def main(args=None):
         result={'ready':False,'interface':f'Native {provider.title()} connector',
                 'native_error':native_error_receipt(error),
                 'readiness':'Native connector failed; raw exception body withheld'}
-        journal=Path(arm)/'ingestion-delivery'/Path(src).name/'index.json'
-        if provider=='honcho' and journal.exists():result['delivery_journal']=str(journal.relative_to(Path(arm)))
+        journal=root/'ingestion-delivery'/source.name/'index.json'
+        if provider=='honcho' and journal.exists():result['delivery_journal']=str(journal.relative_to(root))
     print(json.dumps(result,ensure_ascii=False,default=lambda value:sorted(value) if isinstance(value,set) else str(value)))
     return 0 if result['ready'] else 1
 

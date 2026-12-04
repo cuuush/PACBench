@@ -20,4 +20,3 @@ def read_evaluation(path):
                 raise ValueError('Evaluation turn receipt does not match its check ID')
             report['checks'].append(item)
     return report
-

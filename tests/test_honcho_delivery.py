@@ -181,7 +181,7 @@ def test_worker_streams_cannot_leak_native_error_payload(tmp_path,monkeypatch,ti
     source=tmp_path/'sources'/schedule[0]['id'];root=tmp_path/'arm';root.mkdir()
     (root/'native-processing-settings.json').write_text(json.dumps({'deriver':{'REPRESENTATION_BATCH_MAX_AGE_SECONDS':1800}}))
     monkeypatch.setattr('provider_adapters.honcho_clock.enabled',lambda r:False)
-    monkeypatch.setattr(ingestion,'snapshot',lambda roles:{'state':'captured','at':'now','calls':[]})
+    monkeypatch.setattr(ingestion,'activity_snapshot',lambda roles, previous=None:{'state':'captured','at':'now','calls':[]})
     def run(*a,**kw):
         if timeout:raise subprocess.TimeoutExpired(a[0],1,output=b'SECRET_ERROR_INPUT',stderr=b'SECRET_ERROR_INPUT')
         return subprocess.CompletedProcess(a[0],1,'SECRET_ERROR_INPUT','SECRET_ERROR_INPUT')

@@ -171,7 +171,7 @@ def test_controller_enrolls_before_clock_advance_and_message_worker(tmp_path,mon
         calls.append('submit')
         return SimpleNamespace(returncode=0,stdout=json.dumps({'ready':True}),stderr='')
     monkeypatch.setattr(ingestion.subprocess,'run',run)
-    monkeypatch.setattr(ingestion,'snapshot',lambda roles:{'state':'captured','at':'now','calls':[]})
+    monkeypatch.setattr(ingestion,'activity_snapshot',lambda roles, previous=None:{'state':'captured','at':'now','calls':[]})
     monkeypatch.setattr('provider_adapters.honcho_clock.enabled',lambda root:True)
     monkeypatch.setattr('provider_adapters.honcho_clock.before_turn',lambda *a:calls.append('clock'))
     record=ingestion.ingest_day('honcho',source,root,{

@@ -323,6 +323,20 @@ def memcal(source, root, at, processing_at):
                 'readiness':'Native dream completion without errors'}
 
 
+def processing_model_health(roles):
+    from pacbench.gateway_client import require_live_cost_boundary
+    from pacbench.usage import activity_snapshot, provider_model_health
+
+    health = provider_model_health(activity_snapshot(roles))
+    if health['state'] == 'stop':
+        return health, health['reason']
+    try:
+        require_live_cost_boundary()
+    except RuntimeError as exc:
+        return health, str(exc)
+    return health, ''
+
+
 def hindsight_operations(provider,client,bank_id,deadline):
     """Read all native operation pages; completed history is not a failure."""
     pages=[];operations=[];total=None
@@ -364,6 +378,7 @@ def hindsight(source,root,at,processing_at):
             return {**receipt, 'ready':False, 'reason':'Native retain did not confirm one synchronous document in the target bank'}
         # Native consolidation runs after the document retain.
         statuses=[]
+        roles = json.loads(os.environ.get('PACBENCH_USAGE_ROLES', '{}'))
         while True:
             data=hindsight_operations(provider,client,cfg['bank_id'],deadline)
             if not statuses or data!=statuses[-1]:statuses.append(data)
@@ -372,6 +387,10 @@ def hindsight(source,root,at,processing_at):
             failed=not data['pagination_complete'] or any(
                 o['status'] not in {'pending','processing','completed'} for o in operations)
             if failed or not pending or time.monotonic()>=deadline:break
+            if roles:
+                health, reason = processing_model_health(roles)
+                if reason:
+                    return {**receipt, 'ready':False, 'processing_status':statuses, 'model_health':health, 'reason':reason}
             time.sleep(1)
         return {**receipt,'ready':not failed and not pending,'processing_status':statuses,
                 'readiness':'Native retain and observation consolidation completion via Operations API'}
@@ -682,8 +701,6 @@ def supermemory(source,root,at,processing_at):
                 'native_error':failure,'container_tag':tag,'processing_status':[],
                 'delivery_options':{'dreaming':delivery['dreaming']}}
     from pacbench.workflows.delivery import PROCESSING_TIMEOUT_S
-    from pacbench.gateway_client import require_live_cost_boundary
-    from pacbench.usage import activity_snapshot, provider_model_health
     roles=json.loads(os.environ.get('PACBENCH_USAGE_ROLES','{}'))
     statuses=[];status_read_failures=[];observation_timeout=min(PROCESSING_TIMEOUT_S-30,300);deadline=time.monotonic()+observation_timeout
     ready=False;reason='Native memory processing deadline exceeded';failure=None
@@ -708,10 +725,9 @@ def supermemory(source,root,at,processing_at):
         state=status.get('status')
         dreaming=status.get('dreaming_status',status.get('dreamingStatus'))
         if roles:
-            health=provider_model_health(activity_snapshot(roles))
-            if health['state']=='stop':reason=health['reason'];break
-            try:require_live_cost_boundary()
-            except RuntimeError as exc:reason=str(exc);break
+            health, stop_reason = processing_model_health(roles)
+            if stop_reason:
+                reason=stop_reason;break
         if state=='done' and dreaming=='done':
             ready=True;reason='';failure=None;break
         if state in {'failed','error'} or dreaming in {'failed','error'}:

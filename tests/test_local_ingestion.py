@@ -9,8 +9,11 @@ import pytest
 from pacbench import harness
 
 
-@pytest.mark.parametrize('change', [{}, {'success': False}, {'bank_id': 'different'}, {'items_count': 0}, {'var_async': True}])
-def test_hindsight_checks_document_receipt_before_waiting_for_consolidation(tmp_path, monkeypatch, change):
+@pytest.mark.parametrize(('change', 'stopped'), [
+    ({}, False), ({}, True), ({'success': False}, False), ({'bank_id': 'different'}, False),
+    ({'items_count': 0}, False), ({'var_async': True}, False),
+])
+def test_hindsight_checks_document_receipt_before_waiting_for_consolidation(tmp_path, monkeypatch, change, stopped):
     from provider_adapters import document_connector as connector
     source = tmp_path / 'day'
     source.mkdir()
@@ -26,10 +29,16 @@ def test_hindsight_checks_document_receipt_before_waiting_for_consolidation(tmp_
     monkeypatch.setattr('pacbench.providers.provider_module', lambda _: module)
     native = {'success': True, 'bank_id': 'bank', 'items_count': 1, 'var_async': False, **change}
     provider._run_sync.return_value.model_dump.return_value = native
-    operations = Mock(return_value={'operations': [], 'pagination_complete': True})
+    pending = [{'id': 'queued', 'status': 'processing'}] if stopped else []
+    listing = {'operations': pending, 'pagination_complete': True}
+    operations = Mock(return_value=listing)
     monkeypatch.setattr(connector, 'hindsight_operations', operations)
+    monkeypatch.setenv('PACBENCH_USAGE_ROLES', '{"hindsight-memory":"memory_provider"}')
+    monkeypatch.setattr(connector, 'processing_model_health', lambda _: ({'state':'stop'}, 'provider failure'))
     receipt = connector.hindsight(source, tmp_path, 'today', 'today')
-    assert receipt['ready'] is (not change) and receipt['result'] == native
+    assert receipt['ready'] is (not change and not stopped) and receipt['result'] == native
+    if stopped:
+        assert receipt['processing_status'] == [listing] and receipt['reason'] == 'provider failure'
     assert operations.call_count == (0 if change else 1)
     assert provider._get_client().aretain.call_args.kwargs['content'] == 'One mixed transcript'
     provider.shutdown.assert_called_once()

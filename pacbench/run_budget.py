@@ -110,14 +110,15 @@ class Budget:
         self._dispatch = threading.local()
         self._settled = threading.Condition()
         self._active = Counter()  # Unsettled reservations by project.
-        self._closed_projects = set()
+        self._closed_projects = {}
         self.ledger = Ledger(self.path, self.config, new_run=new_run)
 
     def finish_projects(self, projects):
         """Close admission after native shutdown and settle requests already sent for this arm."""
         projects = frozenset(projects)
         with self._settled:
-            self._closed_projects.update(projects)
+            for project in projects:
+                self._closed_projects.setdefault(project, 'provider_finished')
             self._settled.notify_all()
             self._settled.wait_for(lambda: self._active.keys().isdisjoint(projects))
 
@@ -236,15 +237,27 @@ class Budget:
                                    (str(_money(total) - bound + amount), str(_money(finished) + amount),
                                     row['http_status'] in (401,403),
                                     json.dumps({**stop, 'observed_at': row['finished']}) if stop else None))
+                    if self._run_owned and project.endswith('-memory'):
+                        self._check_provider_settlement(project, row)
                 finally:
                     self._active[project] -= bound
                     if not self._active[project]:
                         del self._active[project]
                     self._settled.notify_all()
 
+    def _check_provider_settlement(self, project, row):
+        from .usage import PROVIDER_MODEL_FAILURE_LIMIT, provider_model_issue
+
+        issue = provider_model_issue(row)
+        if issue and project not in self._closed_projects:
+            calls = self.ledger.capture([project], cursor='start')['calls']
+            if sum(provider_model_issue(call) == issue for call in calls) >= PROVIDER_MODEL_FAILURE_LIMIT:
+                self._closed_projects[project] = issue
+                self._closed_projects[project.removesuffix('-memory') + '-driver'] = issue
+
     def _reserve(self, row, request, bound, peer_ports):
         if row['project'] in self._closed_projects:
-            raise ProjectClosed('Native provider has finished')
+            raise ProjectClosed(self._closed_projects[row['project']])
         cap = _money(self.config['cap'])
         with self.ledger.write() as db:
             total, stop, denied = db.execute('SELECT accounted,stopped,auth_blocked FROM run').fetchone()

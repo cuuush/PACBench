@@ -146,8 +146,8 @@ def make_server(port, token, api_key, budget, *, send=None):
                                         b'"message":"This request exceeds the PACBench run spending limit."}}')
             except AuthBlocked:
                 return self._reply(403, b'{"error":{"type":"upstream_auth_blocked"}}')
-            except ProjectClosed:
-                return self._reply(410, b'{"error":{"type":"provider_finished"}}')
+            except ProjectClosed as exc:
+                return self._reply(410, json.dumps({'error': {'type': str(exc)}}).encode())
             except (ValueError, TypeError, json.JSONDecodeError):
                 return self._reply(400, b'{"error":"request_or_budget_rejected"}')
             except Exception:

@@ -166,6 +166,20 @@ def summarize_calls(calls):
             'unsettled_calls': sum(c.get('state') != 'settled' for c in calls)}
 
 
+PROVIDER_MODEL_FAILURE_LIMIT = 3
+
+
+def provider_model_issue(call):
+    if not call.get('finished'):
+        return None
+    if call.get('http_status') in (400, 422):
+        return 'provider_request_errors'
+    if (call.get('http_status') == 200 and call.get('state') in {'unknown', 'uncertain'}
+            and (call.get('input_tokens') is None or call.get('output_tokens') is None)):
+        return 'provider_usage_missing'
+    return None
+
+
 def provider_model_health(capture):
     """Stop paid evaluation after repeated bad requests, without guessing recall quality.
 
@@ -174,17 +188,14 @@ def provider_model_health(capture):
     pending requests and successful responses with missing usage aren't HTTP
     errors. Repeated completed unmetered requests have a separate cost stop.
     """
-    groups = {};unmetered={}
+    groups = defaultdict(lambda: defaultdict(list))
     for call in capture.get('calls', []):
-        if (call.get('role') == 'memory_provider' and call.get('finished') and
-                call.get('http_status') in (400, 422)):
-            groups.setdefault(call['project'], []).append(call)
-        if (call.get('role')=='memory_provider' and call.get('finished') and
-                call.get('state') in {'unknown','uncertain'} and call.get('http_status')==200 and
-                (call.get('input_tokens') is None or call.get('output_tokens') is None)):
-            unmetered.setdefault(call['project'],[]).append(call)
-    repeated = [c for calls in groups.values() if len(calls) >= 3 for c in calls]
-    unknown = [c for calls in unmetered.values() if len(calls)>=3 for c in calls]
+        if call.get('role') == 'memory_provider' and (issue := provider_model_issue(call)):
+            groups[issue][call['project']].append(call)
+    def over_limit(issue):
+        return [c for calls in groups[issue].values() if len(calls) >= PROVIDER_MODEL_FAILURE_LIMIT for c in calls]
+    repeated = over_limit('provider_request_errors')
+    unknown = over_limit('provider_usage_missing')
     return {'state': 'stop' if repeated or unknown else capture.get('state', 'unavailable'),
             'failed_requests': [{k: c.get(k) for k in
                 ('id', 'project', 'http_status', 'state', 'accounted_upper_bound_usd')}

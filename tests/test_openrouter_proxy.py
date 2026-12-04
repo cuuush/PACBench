@@ -43,6 +43,30 @@ def test_uncertain_retained_on_restart_and_conflict_rejected(tmp_path):
     assert len(b.snapshot()) == 1
 
 
+@pytest.mark.parametrize(('failure', 'reason'), [
+    ((422, b'{}'), 'provider_request_errors'),
+    ((200, json.dumps({'model': MODEL, 'choices': []}).encode()), 'provider_usage_missing'),
+])
+def test_provider_health_stops_nested_retries_at_dispatch(tmp_path, failure, reason):
+    from pacbench.run_budget import ProjectClosed
+
+    b = budget(tmp_path/'ledger.sqlite3', new_run=True)
+    body = {'model': MODEL}
+    good = 200, json.dumps({'model': MODEL, 'choices': [], 'usage': {
+        'prompt_tokens': 2, 'completion_tokens': 1, 'cost': 0.00001}}).encode()
+    for response in [(429, b'{}'), failure, good, failure]:
+        assert b.request('a-memory', body, lambda _: response)[0] == response[0]
+    assert b.request('a-driver', body, lambda _: good)[0] == 200
+    b.request('a-memory', body, lambda _: failure)
+    for project in ('a-memory', 'a-driver'):
+        with pytest.raises(ProjectClosed, match=reason):
+            b.request(project, body, lambda _: pytest.fail('stopped provider reached the upstream'))
+    assert len(b.snapshot(['a-memory'])) == 5
+    for project in ('b-memory', 'pacbench-judge'):
+        assert b.request(project, body, lambda _: good)[0] == 200
+    assert not b.health()['budget_blocked']
+
+
 def test_run_owned_budget_never_recreates_its_ledger(tmp_path):
     path = tmp_path / 'ledger'
     params = dict(cap='1', context_tokens=100, prompt_per_million='1',

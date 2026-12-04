@@ -353,16 +353,17 @@ def hindsight(source,root,at,processing_at):
     provider=HindsightMemoryProvider()
     provider.initialize('document-import',hermes_home=str(root/'hermes-home'),platform='cli')
     try:
-        # Use the native plugin's configured recommended embedded client and bank,
-        # but its documented retain API directly; no conversation hooks or turn.
         client=provider._get_client()
         result=provider._run_sync(client.aretain(bank_id=cfg['bank_id'],content=(source/'messages.txt').read_text(),
             timestamp=min(datetime.fromisoformat(m['written_at']) for m in json.loads((source/'messages.json').read_text())),
             document_id=source.name,metadata={'source':'daily-transcript','collected_at':at},retain_async=False))
-        # Retain completes fact extraction; normal observation consolidation is
-        # a separate queued operation. Observe its real status before recall.
-        # No retry of the source, extra Hermes turn, recall-type change or delay
-        # chosen from an answer. The shared ingestion deadline still applies.
+        native = result.model_dump(mode='json')
+        receipt = {'interface':'Hindsight.retain(content,document_id,retain_async=False)', 'result':native,
+                   'processing_deadline_s':HINDSIGHT_PROCESSING_TIMEOUT_S}
+        if (native.get('success') is not True or native.get('bank_id') != cfg['bank_id'] or
+                native.get('items_count') != 1 or native.get('var_async') is not False):
+            return {**receipt, 'ready':False, 'reason':'Native retain did not confirm one synchronous document in the target bank'}
+        # Native consolidation runs after the document retain.
         statuses=[]
         while True:
             data=hindsight_operations(provider,client,cfg['bank_id'],deadline)
@@ -373,10 +374,7 @@ def hindsight(source,root,at,processing_at):
                 o['status'] not in {'pending','processing','completed'} for o in operations)
             if failed or not pending or time.monotonic()>=deadline:break
             time.sleep(1)
-        return {'ready':not failed and not pending,'interface':'Hindsight.retain(content,document_id,retain_async=False)',
-                'result':result.model_dump(mode='json') if hasattr(result,'model_dump') else str(result),
-                'processing_status':statuses,
-                'processing_deadline_s':HINDSIGHT_PROCESSING_TIMEOUT_S,
+        return {**receipt,'ready':not failed and not pending,'processing_status':statuses,
                 'readiness':'Native retain and observation consolidation completion via Operations API'}
     finally:provider.shutdown()
 

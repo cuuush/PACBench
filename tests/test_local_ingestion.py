@@ -10,6 +10,32 @@ from pacbench import harness
 from provider_adapters.document_connector import byterover
 
 
+@pytest.mark.parametrize('change', [{}, {'success': False}, {'bank_id': 'different'}, {'items_count': 0}, {'var_async': True}])
+def test_hindsight_checks_document_receipt_before_waiting_for_consolidation(tmp_path, monkeypatch, change):
+    from provider_adapters import document_connector as connector
+    source = tmp_path / 'day'
+    source.mkdir()
+    (source / 'messages.txt').write_text('One mixed transcript')
+    (source / 'messages.json').write_text('[{"written_at":"2026-10-10T10:00:00-04:00"}]')
+    home = tmp_path / 'hermes-home/hindsight'
+    home.mkdir(parents=True)
+    (home / 'config.json').write_text('{"llm_base_url":"fixture", "bank_id":"bank"}')
+    monkeypatch.setenv('HINDSIGHT_LLM_API_KEY', 'fixture')
+    monkeypatch.setattr('pacbench.gateway_client.validate_route', lambda *_: None)
+    provider = Mock()
+    module = SimpleNamespace(HindsightMemoryProvider=lambda: provider)
+    monkeypatch.setattr('pacbench.providers.provider_module', lambda _: module)
+    native = {'success': True, 'bank_id': 'bank', 'items_count': 1, 'var_async': False, **change}
+    provider._run_sync.return_value.model_dump.return_value = native
+    operations = Mock(return_value={'operations': [], 'pagination_complete': True})
+    monkeypatch.setattr(connector, 'hindsight_operations', operations)
+    receipt = connector.hindsight(source, tmp_path, 'today', 'today')
+    assert receipt['ready'] is (not change) and receipt['result'] == native
+    assert operations.call_count == (0 if change else 1)
+    assert provider._get_client().aretain.call_args.kwargs['content'] == 'One mixed transcript'
+    provider.shutdown.assert_called_once()
+
+
 def test_hindsight_does_not_fail_at_one_hundred_operations_or_miss_later_pending_work():
     import time
     from provider_adapters.document_connector import hindsight_operations

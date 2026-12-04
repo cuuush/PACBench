@@ -357,8 +357,12 @@ def test_failed_native_processing_keeps_structured_evidence(tmp_path,monkeypatch
     schedule=prepare_sources(tmp_path,[message('one')],'America/New_York')
     source=tmp_path/'sources'/schedule[0]['id']
     failure={'ready':False,'processing':{'errors':['native extraction failed']}}
-    monkeypatch.setattr(module.subprocess,'run',lambda *a,**kw:
-        subprocess.CompletedProcess(a[0],1,json.dumps(failure)+'\n','failure diagnostic'))
+    def failed_import(command, **kwargs):
+        if provider == 'hindsight':
+            assert kwargs['env']['HINDSIGHT_TIMEOUT'] == str(module.HINDSIGHT_PROCESSING_TIMEOUT_S)
+        return subprocess.CompletedProcess(command,1,json.dumps(failure)+'\n','failure diagnostic')
+    monkeypatch.delenv('HINDSIGHT_TIMEOUT', raising=False)
+    monkeypatch.setattr(module.subprocess,'run',failed_import)
     monkeypatch.setattr(module,'activity_snapshot',lambda roles, previous=None:{'state':'captured','at':'now','calls':[]})
     record=module.ingest_day(provider,source,tmp_path/'arm',{'PACBENCH_USAGE_ROLES':'{}'},
                              schedule[0]['at'],'America/New_York')

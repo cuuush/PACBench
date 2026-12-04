@@ -259,6 +259,9 @@ def ingest_day(provider, source, root, env, at, timezone, *, timeout_s=None):
             timeout_s=1020+defaults['deriver']['REPRESENTATION_BATCH_MAX_AGE_SECONDS']
     native_at=source_plan.processing_at(at,provider,timezone)
     child_env=harness.turn_env(native_at,root/'hermes-home','',env)
+    if provider == 'hindsight':
+        # A synchronous document retain has the import deadline, including its native extraction.
+        child_env.setdefault('HINDSIGHT_TIMEOUT', str(HINDSIGHT_PROCESSING_TIMEOUT_S))
     roles=json.loads(env['PACBENCH_USAGE_ROLES'])
     before=activity_snapshot(roles)
     started=time.monotonic()

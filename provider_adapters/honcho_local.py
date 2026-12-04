@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 from pacbench.evidence_store import save
 from pacbench.gateway_client import validate_route
+from pacbench.process_cleanup import stop_child
 
 PGVECTOR_IMAGE = 'pgvector/pgvector@sha256:88164492558c9773a1e17a8305abaca7863e05b3d8bbcdb792774890a2047e06'
 
@@ -259,10 +260,7 @@ def start(root,env,model,base,key,*,resume=False,simulated_at=None,checkpoint=No
         if shutdown is not None:
             return shutdown
         for p in processes:
-            if p.poll() is None:
-                p.terminate()
-                try:p.wait(timeout=15)
-                except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
+            stop_child(p, 15)
         db_code = None
         if owned_container_id:
             db_code = _stop_database(docker, docker_env, owned_container_id, dbdir, label_root)

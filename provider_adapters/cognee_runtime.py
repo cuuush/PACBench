@@ -14,6 +14,7 @@ from urllib.request import urlopen
 
 from pacbench.evidence_store import save
 from pacbench.gateway_client import validate_route
+from pacbench.process_cleanup import wait_child
 from pacbench.providers.cognee import PINS
 from pacbench.provider_versions import huggingface_model_cache
 
@@ -69,11 +70,11 @@ def stop_server(process, log, start_offset, *, idle_timeout):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 os.killpg(process.pid, signal.SIGKILL)
-                process.wait(timeout=5)
+                wait_child(process, 5)
                 forced = True
             else:
                 try:
-                    process.wait(timeout=min(1, remaining))
+                    wait_child(process, min(1, remaining))
                 except subprocess.TimeoutExpired:
                     pass
     complete = clean and exited and not forced and process.returncode in (0, -signal.SIGTERM)

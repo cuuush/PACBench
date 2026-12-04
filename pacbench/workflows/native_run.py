@@ -49,6 +49,9 @@ from pacbench.workflows.turn_evidence import (
 from pacbench.workflows.evaluation_report import read_evaluation
 
 
+JUDGE_WORKERS = 3
+
+
 def next_checkpoint(rows, at):
     """Order instants, including the repeated hour when Eastern DST ends."""
     later = [r['at'] for r in rows if datetime.fromisoformat(r['at']) > datetime.fromisoformat(at)]
@@ -352,7 +355,7 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
             # native gateway drains. Recovery still waits for its verified verdict.
             # Clocked arms defer possible recovery to their guarded judge. Independent
             # grades may settle during the next native turn.
-            with (ThreadPoolExecutor(max_workers=3) if inference_route == 'openrouter'
+            with (ThreadPoolExecutor(max_workers=JUDGE_WORKERS) if inference_route == 'openrouter'
                   else nullcontext(None)) as worker:
                 sequence = run_checks(evaluations, evaluation_plan['context'], root, judge, allowlist, env,
                                       question_dir=question_dir, before_check=import_before_check,
@@ -841,7 +844,7 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                             grade_answer, evidence)
                     if independent:
                         # These grades cannot add a native turn to the conversation.
-                        if len(grading_jobs) == 2:
+                        if len(grading_jobs) == JUDGE_WORKERS:
                             stop = collect_grade(next(as_completed(grading_jobs)))
                             if stop is not None:
                                 raise stop

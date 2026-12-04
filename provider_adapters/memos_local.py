@@ -13,6 +13,7 @@ import time
 
 from pacbench.evidence_store import save
 from pacbench.gateway_client import validate_route
+from pacbench.process_cleanup import stop_child
 from pacbench.provider_versions import memos_model_cache
 from provider_adapters.reme_memos_documents import request
 
@@ -24,10 +25,7 @@ def stop_native(root,process,previous=None):
     from pacbench.process_cleanup import scan, cleanup_owned as cleanup
     owner='memos-native-stop'
     known,_=scan(root,owner)
-    if process.poll() is None:
-        process.terminate()
-        try:process.wait(timeout=30)
-        except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
+    stop_child(process, 30)
     proof=cleanup(root,owner,known=known,container_cleanup=False)  # Native MemOS is SQLite/Node, not Docker.
     if previous is not None:
         proof['previous_cleanup'] = previous

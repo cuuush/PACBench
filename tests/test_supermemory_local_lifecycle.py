@@ -1,5 +1,5 @@
 from contextlib import nullcontext
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import signal
 from types import SimpleNamespace
@@ -47,7 +47,6 @@ def native_service(tmp_path, monkeypatch):
     monkeypatch.setattr(adapter.subprocess, 'Popen', popen)
     monkeypatch.setattr(adapter.os, 'killpg', kill_group)
     monkeypatch.setattr(adapter.socket, 'socket', lambda: nullcontext(Mock(getsockname=lambda: ('127.0.0.1', 1234))))
-    monkeypatch.setattr(adapter.socket, 'create_connection', lambda *_, **__: nullcontext())
     monkeypatch.setattr(adapter.urllib.request, 'urlopen', lambda *_, **__: StringIO('{"memories": []}'))
     monkeypatch.setattr(embedding_health, 'check', embeddings)
     monkeypatch.setattr(import_lifecycle, 'scan', scan)
@@ -56,6 +55,39 @@ def native_service(tmp_path, monkeypatch):
     return SimpleNamespace(start=lambda **options: adapter.start(root, env, 'offline', 'offline', 'offline', **options),
                            root=root, env=env, process=process, popen=popen, kill_group=kill_group,
                            hooks=hooks, scan=scan, cleanup=cleanup, embeddings=embeddings)
+
+
+def test_startup_only_reads_new_log_bytes_and_waits_for_authenticated_inventory(monkeypatch):
+    previous = b'API key retired\n'
+    banner = b'\x1b[32mAPI key new'
+    positions = []
+    class Log(BytesIO):
+        def read(self):
+            positions.append(self.tell())
+            return super().read()
+    log = Log(previous + banner)
+    path = Mock()
+    path.open.return_value = log
+    replies = iter([OSError(), '[]', '{"memories":[]}'])
+    seen = []
+    def inventory(request, timeout):
+        seen.append(request.get_header('Authorization'))
+        reply = next(replies)
+        if isinstance(reply, OSError):
+            raise reply
+        return StringIO(reply)
+    def next_chunk(_):
+        if len(seen) == 1:
+            cursor = log.tell()
+            log.write(b'-key\x1b[0m\n')
+            log.seek(cursor)
+    monkeypatch.setattr(adapter.time, 'sleep', next_chunk)
+    monkeypatch.setattr(adapter.urllib.request, 'urlopen', inventory)
+    monkeypatch.setattr(adapter.socket, 'create_connection', lambda *_a, **_kw: pytest.fail('Redundant TCP probe'))
+    key = adapter._ready_key(Mock(poll=lambda: None), 'http://127.0.0.1:1', path, len(previous))
+    assert key == 'new-key'
+    assert seen == ['Bearer new', 'Bearer new-key', 'Bearer new-key']
+    assert positions == [len(previous), len(previous + banner), len(previous + banner + b'-key\x1b[0m\n')]
 
 
 def test_fresh_supermemory_checks_native_embeddings_before_startup(native_service):

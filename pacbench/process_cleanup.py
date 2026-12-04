@@ -43,6 +43,17 @@ def wait_child(proc, timeout):
     return proc.wait(timeout=max(0, deadline - time.monotonic()))
 
 
+def stop_child(proc, timeout):
+    """Let an owned child finish its shutdown handler, then reap it."""
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            wait_child(proc, timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            wait_child(proc, 5)
+
+
 def cleanup_run_processes(root: Path, grace_s: float = 3, *, directories=None) -> list[dict]:
     """Stop leftover CLI workers in the specified run-owned working directories."""
     roots = tuple(str(p.resolve()) for p in (directories or (root,)))

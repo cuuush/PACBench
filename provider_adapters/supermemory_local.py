@@ -13,6 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 from pacbench.evidence_store import save
 from pacbench.gateway_client import validate_route
+from pacbench.process_cleanup import wait_child
 
 
 
@@ -129,7 +130,7 @@ def start(root, env, model, base, key, *, resume=False):
             process = subprocess.Popen([str(binary)], cwd=root, env=child, stdin=subprocess.DEVNULL,
                                        stdout=log, stderr=log, start_new_session=True)
             atexit.register(stop)
-        _configure_started(root, env, model, resume, runtime, log_path, log_offset, endpoint, port,
+        _configure_started(root, env, model, resume, runtime, log_path, log_offset, endpoint,
                            namespace, process)
     except BaseException as error:
         if process is not None:
@@ -151,37 +152,43 @@ def _stop_group(process):
     except ProcessLookupError:
         pass
     try:
-        process.wait(timeout=15)
+        wait_child(process, 15)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        process.wait(timeout=5)
+        wait_child(process, 5)
 
 
-def _configure_started(root, env, model, resume, runtime, log_path, log_offset, endpoint, port,
-                       namespace, process):
-    deadline=time.monotonic()+300
-    native_key=None
-    while time.monotonic()<deadline and process.poll() is None:
-        output=re.sub(r'\x1b\[[0-9;]*m','',log_path.read_bytes()[log_offset:].decode(errors='replace'))
-        match=re.search(r'api key\s+([A-Za-z0-9_.-]+)',output,re.I)
-        if match:
-            try:
-                with socket.create_connection(('127.0.0.1',port),timeout=1):pass
-            except OSError:
-                time.sleep(.2);continue
-            candidate=match.group(1)
-            request=urllib.request.Request(endpoint+'/v3/documents/list',
-                data=json.dumps({'containerTags':[],'includeContent':False,'page':1,'limit':1}).encode(),
-                headers={'Authorization':'Bearer '+candidate,'Content-Type':'application/json'})
-            try:
-                with urllib.request.urlopen(request,timeout=2) as response:inventory=json.load(response)
-                if not isinstance(inventory.get('memories'),list):raise ValueError('Native inventory unavailable')
-            except (OSError,ValueError):time.sleep(.2);continue
-            native_key=candidate;break
-        time.sleep(.2)
+def _ready_key(process, endpoint, log_path, log_offset):
+    deadline = time.monotonic() + 300
+    banner = bytearray()
+    candidate = None
+    with log_path.open('rb') as log:
+        log.seek(log_offset)
+        while time.monotonic() < deadline and process.poll() is None:
+            if chunk := log.read():
+                banner.extend(chunk)
+                text = re.sub(r'\x1b\[[0-9;]*m', '', banner.decode(errors='replace'))
+                match = re.search(r'api key\s+([A-Za-z0-9_.-]+)', text, re.I)
+                candidate = match[1] if match else None
+            if candidate:
+                request = urllib.request.Request(endpoint+'/v3/documents/list',
+                    data=b'{"containerTags":[],"includeContent":false,"page":1,"limit":1}',
+                    headers={'Authorization':'Bearer '+candidate,'Content-Type':'application/json'})
+                try:
+                    with urllib.request.urlopen(request, timeout=2) as response:
+                        inventory = json.load(response)
+                        if isinstance(inventory, dict) and isinstance(inventory.get('memories'), list):
+                            return candidate
+                except (OSError, ValueError):
+                    pass
+            time.sleep(.2)
+
+
+def _configure_started(root, env, model, resume, runtime, log_path, log_offset, endpoint, namespace, process):
+    native_key = _ready_key(process, endpoint, log_path, log_offset)
     receipt={'route':'Published Supermemory local server; documented OpenAI-compatible inference and embeddings',
         'installation':json.loads((runtime/'installation.json').read_text()),
         'endpoint':endpoint,'pid':process.pid,'model':model,'native_api_key_received':bool(native_key),

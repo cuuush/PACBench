@@ -13,6 +13,7 @@ from urllib.request import urlopen
 from uuid import uuid4
 
 from pacbench.loopback import serving
+from pacbench.process_cleanup import stop_child
 
 REVISION = '3a16e5fe3048a209f722806f4123fa2e533588fd'
 IMAGE_NEO4J = 'neo4j@sha256:eef89955a0ff6ce578ec5fb264333818bb2f56e169bcb8dda5bcadad1fc48893'
@@ -50,16 +51,6 @@ def _container(stack, root, name, image, port, configuration):
     number=int(published.removeprefix('127.0.0.1:'))
     _wait(lambda:_listen(number))
     return name,number
-
-
-def _stop(process):
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
 
 
 @contextmanager
@@ -133,7 +124,7 @@ def backend(root, source, qualification, model, model_base, model_marker):
         proc=subprocess.Popen([str(qualification/'venv/bin/python'),'-m','uvicorn',
             'memos.api.server_api:app','--host','127.0.0.1','--port',str(port)],
             cwd=service,env=environment,stdin=subprocess.DEVNULL,stdout=stream,stderr=stream)
-        stack.callback(_stop,proc)
+        stack.callback(stop_child, proc, 30)
         endpoint=f'http://127.0.0.1:{port}'
         def health():
             with urlopen(endpoint+'/health',timeout=2) as response:

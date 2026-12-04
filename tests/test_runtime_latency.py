@@ -245,18 +245,24 @@ def test_completed_later_grade_frees_its_slot_while_first_is_still_running(tmp_p
 
     checks = checkpoints(tmp_path)
     row, contract, policy = checks[-1]
-    for i in (3, 4):
+    for i in (3, 4, 5):
         checks.append(({**row, 'id': f'event-{i}', 'at': f'2026-09-11T09:0{i}:00-04:00'}, contract, policy))
-    fourth_answer = threading.Event()
+    third_grade, fourth_answer, fifth_answer = (threading.Event() for _ in range(3))
     calls = []
     def answer(prompt, **kwargs):
         calls.append(prompt)
         if len(calls) == 4:
+            assert third_grade.wait(3), 'An available judge worker was left idle'
             fourth_answer.set()
-        return runner_result(prompt, kwargs)
+        if len(calls) == 5:
+            fifth_answer.set()
+        return runner_result(prompt, kwargs, answer=f'answer-{len(calls)}')
     def judge(prompt):
-        if checks[0][1].question in prompt:
-            assert fourth_answer.wait(3), 'A finished later grade should free a slot'
+        if 'answer-3' in prompt:
+            third_grade.set()
+            assert fourth_answer.wait(3)
+        if 'answer-1' in prompt or 'answer-2' in prompt:
+            assert fifth_answer.wait(3), 'A finished later grade should free a slot'
         return correct_judge(prompt)
 
     with ThreadPoolExecutor(3) as pool:

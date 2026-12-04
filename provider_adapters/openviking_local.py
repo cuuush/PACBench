@@ -13,6 +13,7 @@ from pathlib import Path
 
 from pacbench.evidence_store import save
 from pacbench.gateway_client import validate_route
+from pacbench.process_cleanup import stop_child
 
 
 
@@ -69,12 +70,7 @@ def stop_server(process, endpoint, log_path, *, healthy, stop_file):
             except Exception as exc:
                 # Even an unavailable native observer must let the owned process exit.
                 drain['state'] = type(exc).__name__
-        process.terminate()
-        try:
-            process.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=5)
+        stop_child(process, 15)
     code = process.returncode
     # The stock launcher maps Uvicorn's replayed SIGTERM to SystemExit(143).
     expected = code == 0 or (requested and code in (-signal.SIGTERM, 128 + signal.SIGTERM))

@@ -11,7 +11,7 @@ import time
 
 from pacbench.evidence_store import file_sha, save
 from pacbench.gateway_client import validate_route
-from pacbench.process_cleanup import wait_child
+from pacbench.process_cleanup import stop_child
 from pacbench.providers.reme import PINS, shutdown_log
 from provider_adapters.reme_memos_documents import request
 
@@ -69,12 +69,7 @@ def start(root, env, model, base, key):
         began = time.monotonic()
         offset = log_path.stat().st_size
         if process.poll() is None:
-            process.terminate()
-            try:
-                wait_child(process, 30)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                wait_child(process, 5)
+            stop_child(process, 30)
         else:
             offset = log_offset
         evidence = shutdown_log(log_path, process.pid, offset)

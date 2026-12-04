@@ -10,6 +10,7 @@ import hmac
 import json
 import re
 import secrets
+import select
 import socket
 import urllib.error
 import urllib.request
@@ -26,6 +27,28 @@ MAX_BODY = 16 * 1024 * 1024
 MAX_RESPONSE = 32 * 1024 * 1024
 _FRAME_END = re.compile(rb'\r?\n\r?\n')
 VERSION = 'run-owned-pinned-openrouter-v3'
+
+
+def _client_abandoned(connection):
+    """Confirm the local caller has closed its socket before starting paid work."""
+    try:
+        poll = select.poll()
+        poll.register(connection, select.POLLRDHUP)
+        events = poll.poll(0)
+        if not events:
+            return False
+        if events[0][1] & (select.POLLHUP | select.POLLERR):
+            return True
+        # A caller can finish writing and still read its reply. On Linux an
+        # orphaned TCP endpoint has no file inode, unlike an open half-closed socket.
+        endpoints = [f'{socket.inet_aton(ip)[::-1].hex().upper()}:{port:04X}'
+                     for ip, port in (connection.getpeername(), connection.getsockname())]
+        with open('/proc/net/tcp') as sockets:
+            return any(fields[1:3] == endpoints and fields[9] == '0'
+                       for line in sockets if len(fields := line.split()) > 9)
+    except (AttributeError, OSError):
+        return False
+
 
 def send_openrouter(request, api_key, *, budget=None, stream_callback=None):
     if not isinstance(budget, Budget):
@@ -134,7 +157,8 @@ def make_server(port, token, api_key, budget, *, send=None):
                 sender = send or (lambda request: send_openrouter(request, api_key, budget=budget,
                                                                  stream_callback=forward))
                 status, data = budget.request(match.group(1), body, sender,
-                                              peer_ports=(self.client_address[1], self.server.server_port))
+                                              peer_ports=(self.client_address[1], self.server.server_port),
+                                              abandoned=lambda: _client_abandoned(self.connection))
             except BudgetRefused as exc:
                 if str(exc) == 'upstream_payment_required':
                     status, data = 402, b'{"error":{"type":"upstream_payment_required"}}'

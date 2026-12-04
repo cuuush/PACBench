@@ -146,7 +146,7 @@ class Budget:
             raise RuntimeError('A durable run-owned reservation is required before inference')
         del self._dispatch.request
 
-    def request(self, project, body, send, *, peer_ports=None):
+    def request(self, project, body, send, *, peer_ports=None, abandoned=None):
         if body.get('n', 1) not in (None, 1) or body.get('modalities') not in (None, ['text']):
             raise ValueError('unsupported paid feature')
         if any(k in body for k in ('audio', 'prediction', 'service_tier', 'web_search_options', 'max_output_tokens')):
@@ -200,7 +200,11 @@ class Budget:
             row['request_reasoning_effort'] = effort
         queued = time.monotonic()
         with self._settled:
-            while not self._reserve(row, request, bound, peer_ports, queued):
+            while True:
+                if abandoned and abandoned():
+                    raise ConnectionAbortedError('Client closed before budget admission')
+                if self._reserve(row, request, bound, peer_ports, queued):
+                    break
                 self._settled.wait()
             self._active[project] += bound
         stop = None

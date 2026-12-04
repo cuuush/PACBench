@@ -206,6 +206,65 @@ def test_shutdown_drains_inference_after_client_timeout(tmp_path, monkeypatch):
     assert b.snapshot()[0]['state'] == 'settled'
 
 
+@pytest.mark.parametrize('close', [True, False], ids=['caller-gone', 'caller-still-reading'])
+def test_waiting_request_requires_a_live_reader(tmp_path, monkeypatch, close):
+    import http.client
+    import select
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from pacbench.loopback import serving
+    from pacbench.openrouter_proxy import make_server
+
+    if not hasattr(select, 'POLLRDHUP'):
+        pytest.skip('Linux loopback peer observation required')
+    b = Budget(tmp_path / 'ledger.sqlite3', cap='0.00022', context_tokens=100,
+               prompt_per_million='1', completion_per_million='2', max_completion_tokens=50, new_run=True)
+    body = {'model': MODEL}
+    reply = 200, b'{"usage":{"prompt_tokens":3,"completion_tokens":2,"cost":0.00001}}'
+    entered, queued, finish = Event(), Event(), Event()
+    reserve = b._reserve
+    def blocker(_):
+        entered.set()
+        assert finish.wait(5)
+        return reply
+    def reserve_if_available(*args):
+        admitted = reserve(*args)
+        if not admitted:
+            queued.set()
+        return admitted
+    monkeypatch.setattr(b, '_reserve', reserve_if_available)
+    server = make_server(0, 'token', 'unused', b, send=lambda _: reply)
+    disconnection = select.poll()
+    setup = server.RequestHandlerClass.setup
+    def observe_connection(handler):
+        setup(handler)
+        disconnection.register(handler.connection, select.POLLRDHUP)
+    monkeypatch.setattr(server.RequestHandlerClass, 'setup', observe_connection)
+    with ThreadPoolExecutor(max_workers=1) as pool, serving(server):
+        first = pool.submit(b.request, 'blocker', body, blocker)
+        client = http.client.HTTPConnection(*server.server_address, timeout=3)
+        try:
+            assert entered.wait(2)
+            client.request('POST', '/p/queued-memory/v1/chat/completions', json.dumps(body),
+                           {'Authorization': 'Bearer token'})
+            assert queued.wait(2)
+            if close:
+                client.close()
+            else:
+                client.sock.shutdown(socket.SHUT_WR)
+            assert disconnection.poll(2000)
+            finish.set()
+            if not close:
+                assert client.getresponse().status == 200
+            assert first.result(timeout=2) == reply
+        finally:
+            finish.set()
+            client.close()
+    assert [r['project'] for r in b.snapshot()] == (['blocker'] if close else ['blocker', 'queued-memory'])
+    assert not b.health()['budget_blocked']
+
+
 def test_closing_an_arm_cancels_its_queue_and_settles_only_its_active_requests(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event

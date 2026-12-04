@@ -41,6 +41,11 @@ trials. Use `--providers memcal mem0` to run a subset or `--output PATH` to
 choose a new destination. Keep the sibling `<output>.openrouter-private/` directory
 with your local run if you need its spending records.
 
+Memcal uses its model's default reasoning effort to extract memories. To run an
+explicit low-effort comparison, set `MEMCAL_REASONING_EFFORT=low` for that
+invocation. The ledger records the supplied effort on each Memcal memory request.
+Hermes answers and benchmark judgments have their own settings in `summary.json`.
+
 Providers run concurrently. The ledger records each hosted request’s budget
 wait as soon as it is admitted. During a run, use the following command to
 see measured waits and completed request durations by phase. Replace `RUN`

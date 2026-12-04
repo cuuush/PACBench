@@ -146,7 +146,7 @@ def test_read_only_native_snapshot_quotes_source_identifiers(tmp_path,monkeypatc
     plan=enrollment.source_plans([message()],HOST)[0];calls=[]
     def run(args,**kwargs):
         calls.append(args);return SimpleNamespace(returncode=0,stdout=json.dumps(snapshot(plan)))
-    monkeypatch.setattr(enrollment.subprocess,'run',run)
+    monkeypatch.setattr('provider_adapters.honcho_local.subprocess.run',run)
     enrollment.native_snapshot(tmp_path,"workspace'quoted",[plan])
     sql=calls[0][-1]
     assert sql.startswith('SELECT ') and "workspace_name='workspace''quoted'" in sql

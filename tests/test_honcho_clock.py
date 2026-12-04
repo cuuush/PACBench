@@ -54,6 +54,7 @@ def test_background_errors_preserved_without_blocking_unrelated_state(monkeypatc
     monkeypatch.setattr(clock, 'load', lambda root:(provider,{}))
     monkeypatch.setattr(clock, 'snapshot', lambda *a:idle_snapshot(
         errors=[{'id':1}],db_now=provider.now().isoformat()))
+    monkeypatch.setattr(clock, 'database_time', lambda config:provider.now().isoformat())
     monkeypatch.setattr('provider_adapters.honcho_local.queue_errors',
                         lambda *a,**kw:[{'id':1,'error_sha256':'a'*64}])
     resumed = []
@@ -229,6 +230,22 @@ def test_offline_clock_audit_rejects_missing_or_unsafe_evidence(tmp_path):
     assert clock.audit_evidence(tmp_path,'honcho-wall-clock-v3')
 
 
+def test_separate_startup_clock_samples_record_elapsed_time():
+    api = datetime(2026, 10, 5, 17, tzinfo=timezone.utc)
+    real = datetime(2026, 12, 4, 18, tzinfo=timezone.utc)
+    elapsed = timedelta(seconds=9)
+    receipt = {'api_date': api.isoformat(), 'db_at': (api+elapsed).isoformat(),
+               'api_sample': {'provider_at': api.isoformat(), 'real_at': real.isoformat()},
+               'provider_at': (api+elapsed).isoformat(), 'real_at': (real+elapsed).isoformat()}
+    assert clock._startup_clocks_agree(receipt)
+    assert not clock._startup_clocks_agree({k:v for k,v in receipt.items() if k!='api_sample'})
+    for field in ('api_date', 'db_at', 'real_at'):
+        value = datetime.fromisoformat(receipt[field]) - timedelta(seconds=8)
+        assert not clock._startup_clocks_agree({**receipt, field:value.isoformat()})
+    with pytest.raises(ValueError, match='timezone'):
+        clock._startup_clocks_agree({**receipt, 'api_date':api.replace(tzinfo=None).isoformat()})
+
+
 def test_checkpoint_order_uses_instants_across_dst_fallback():
     from pacbench.workflows.native_run import next_checkpoint
     rows=[{'at':v} for v in ('2026-11-01T01:30:00-04:00',
@@ -240,6 +257,7 @@ def test_checkpoint_order_uses_instants_across_dst_fallback():
 def test_judging_never_suspends_observed_native_work(monkeypatch,tmp_path,busy):
     provider=ProviderClock(tmp_path/'clock',datetime.now(timezone.utc))
     monkeypatch.setattr(clock,'load',lambda r:(provider,{}))
+    monkeypatch.setattr(clock,'database_time',lambda config:provider.now().isoformat())
     monkeypatch.setattr(clock,'snapshot',lambda r:idle_snapshot(db_now=provider.now().isoformat(),
         **({busy:1} if busy not in {'model','accounting-lock'} else {})))
     def cost_snapshot(roles, *, nonblocking=False):
@@ -289,6 +307,7 @@ def test_unsupported_freezer_runs_native_time_only_when_running_unpaused_is_veri
     provider=ProviderClock(tmp_path/'clock',datetime.now(timezone.utc))
     monkeypatch.setattr(clock,'load',lambda r:(provider,{'container':'owned-db'}))
     monkeypatch.setattr(clock,'snapshot',lambda r:idle_snapshot(db_now=provider.now().isoformat()))
+    monkeypatch.setattr(clock,'database_time',lambda config:provider.now().isoformat())
     monkeypatch.setattr('pacbench.usage.snapshot',lambda r,**kw:{'state':'captured','calls':[]})
     events=[]
     @contextmanager

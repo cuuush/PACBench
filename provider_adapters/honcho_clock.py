@@ -23,6 +23,7 @@ from email.utils import parsedate_to_datetime
 
 from pacbench.evidence_store import save
 from pacbench.provider_clock import LIBRARY, LIBRARY_SHA256, LEGACY_LIBRARY_SHA256, ProviderClock
+from .honcho_local import read_database
 
 VERSION = 'honcho-wall-clock-v5'
 SUPPORTED = ('honcho-wall-clock-v1','honcho-wall-clock-v2','honcho-wall-clock-v3','honcho-wall-clock-v4', VERSION)
@@ -78,6 +79,30 @@ def docker_clock_args(clock):
         '-e', 'FAKETIME_NO_CACHE=1', '-e', 'FAKETIME_DONT_FAKE_MONOTONIC=1']
 
 
+def instant(value):
+    result = datetime.fromisoformat(value)
+    if result.utcoffset() is None:
+        raise ValueError('clock evidence lacks timezone')
+    return result
+
+
+def _startup_clocks_agree(startup):
+    # Older receipts used one reference time for both reads.
+    api = startup.get('api_sample', startup)
+    api_at = instant(api['provider_at'])
+    db_at = instant(startup['provider_at'])
+    elapsed = instant(startup['real_at']) - instant(api['real_at'])
+    tolerance = timedelta(seconds=START_TOLERANCE_S)
+    return (elapsed >= timedelta(0) and db_at >= api_at and abs((db_at-api_at)-elapsed) <= tolerance
+            and abs(instant(startup['api_date'])-api_at) <= tolerance
+            and abs(instant(startup['db_at'])-db_at) <= tolerance)
+
+
+def database_time(config):
+    return read_database(config['container'], 'SELECT to_json(clock_timestamp())',
+                         'Native Honcho database clock unavailable', timeout=90)
+
+
 def register(root, container, endpoint, processes):
     clock, config = load(root)
     config.update(container=container, endpoint=endpoint,
@@ -86,16 +111,15 @@ def register(root, container, endpoint, processes):
     # Independent native API evidence, rather than assuming its env was honored.
     with urllib.request.urlopen(endpoint + '/health', timeout=5) as response:
         observed = parsedate_to_datetime(response.headers['Date'])
-    state = snapshot(root)
-    now = clock.now()
-    if abs((observed - now).total_seconds()) > 5 or abs(
-            (datetime.fromisoformat(state['db_now']) - now).total_seconds()) > 5:
+    api_sample = {'real_at': datetime.now(timezone.utc).isoformat(), 'provider_at': clock.now().isoformat()}
+    db_at = database_time(config)
+    startup = {'version': VERSION, 'api_sample': api_sample, 'api_date': observed.isoformat(), 'db_at': db_at,
+               'real_at': datetime.now(timezone.utc).isoformat(), 'provider_at': clock.now().isoformat(),
+               'library_sha256': LIBRARY_SHA256, 'monotonic': 'real'}
+    if not _startup_clocks_agree(startup):
         raise RuntimeError('Native API and database did not adopt the same provider clock')
-    save(root / 'provider-clock-startup.json', {'version': VERSION,
-        'real_at': datetime.now(timezone.utc).isoformat(), 'provider_at': now.isoformat(),
-        'api_date': observed.isoformat(), 'db_at': state['db_now'],
-        'library_sha256': LIBRARY_SHA256, 'monotonic': 'real',
-        'python_adoptions':{name:read_adoption(root,proc.pid,role=name) for name,proc in processes.items()}})
+    startup['python_adoptions'] = {name:read_adoption(root,proc.pid,role=name) for name,proc in processes.items()}
+    save(root / 'provider-clock-startup.json', startup)
 
 
 def verify_adoption(root, value, *, role):
@@ -194,14 +218,7 @@ def snapshot(root, ids=(), observer='hermes'):
                  AND q.workspace_name=m.workspace_name
             WHERE m.public_id IN ({identifiers})
               AND q.payload->'observers' @> jsonb_build_array({_literal(observer)}::text)))"""
-    docker_env = {k: v for k, v in os.environ.items() if k not in {
-        'DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'}}
-    proc = subprocess.run(['docker', '--host=unix:///var/run/docker.sock', 'exec',
-        config['container'], 'psql', '-U', 'postgres', '-d', 'postgres',
-        '-X', '-t', '-A', '-c', sql], env=docker_env, capture_output=True, text=True, timeout=90)
-    if proc.returncode:
-        raise RuntimeError('Native simulated-clock queue telemetry unavailable')
-    return json.loads(proc.stdout)
+    return read_database(config['container'], sql, 'Native simulated-clock queue telemetry unavailable', timeout=90)
 
 
 def conclusion_witnesses(root, ids, observer):
@@ -217,9 +234,7 @@ def conclusion_witnesses(root, ids, observer):
       JOIN documents d ON d.id=cs.conclusion_id AND d.tenant_id=cs.tenant_id AND d.workspace_name=cs.workspace_name
       WHERE m.public_id IN ({identifiers}) AND d.observer={_literal(observer)} AND d.deleted_at IS NULL
       GROUP BY m.public_id,m.session_name,m.metadata,d.observer) x"""
-    result=_docker(config,'exec',config['container'],'psql','-U','postgres','-d','postgres','-X','-t','-A','-c',sql)
-    if result.returncode:raise RuntimeError('Persistent native conclusion telemetry unavailable')
-    return json.loads(result.stdout)
+    return read_database(config['container'], sql, 'Persistent native conclusion telemetry unavailable')
 
 
 def citation_coverage(citations, acknowledgments):
@@ -346,7 +361,7 @@ def benchmark_overhead(root, roles):
                 database_paused = True
                 frozen = clock.now()  # Read after the cgroup is actually stopped.
         if unexcluded_reason:
-            running_db=snapshot(root)['db_now']
+            running_db=database_time(config)
             running_started = datetime.now(timezone.utc)
             running_provider = clock.now()
             running_offset=hashlib.sha256(clock.path.read_bytes()).hexdigest()
@@ -366,14 +381,14 @@ def benchmark_overhead(root, roles):
                     if resumed.returncode:
                         raise RuntimeError('Native database did not resume after benchmark overhead')
                     database_paused = False
-                observed = snapshot(root)
-                if abs((datetime.fromisoformat(observed['db_now'])-frozen).total_seconds()) > 3:
+                db_after = database_time(config)
+                if abs((instant(db_after)-frozen).total_seconds()) > 3:
                     raise RuntimeError('Native database clock changed during excluded benchmark overhead')
                 with (root/'provider-clock-steps.jsonl').open('a') as stream:
                     stream.write(json.dumps({'version':VERSION,'kind':'benchmark-overhead',
                         'real_started_at':real_started.isoformat(),
                         'real_at':datetime.now(timezone.utc).isoformat(),
-                        'provider_at':frozen.isoformat(),'db_after':observed['db_now'],
+                        'provider_at':frozen.isoformat(),'db_after':db_after,
                         'pre_step':state,'database_paused':True})+'\n')
             elif running_started is not None:
                 record={'version':'native-running-overhead-v1','clock_protocol':VERSION,
@@ -382,9 +397,9 @@ def benchmark_overhead(root, roles):
                     'provider_started_at':running_provider.isoformat(),'db_started_at':running_db,
                     'offset_before_sha256':running_offset,'pause_failure':pause_failure}
                 try:
-                    observed=snapshot(root)
+                    db_after=database_time(config)
                     record.update(state='observed',real_finished_at=datetime.now(timezone.utc).isoformat(),
-                        provider_finished_at=clock.now().isoformat(),db_finished_at=observed['db_now'],
+                        provider_finished_at=clock.now().isoformat(),db_finished_at=db_after,
                         offset_after_sha256=hashlib.sha256(clock.path.read_bytes()).hexdigest())
                 except Exception as exc:
                     record.update(state='unverified',error_class=type(exc).__name__)
@@ -436,7 +451,7 @@ def paused_apps(root):
 
 
 def step_if_idle(root, target, *, ids=(), observer='hermes', horizon=None):
-    clock, _ = load(root)
+    clock, config = load(root)
     if target <= clock.now():
         return False
     with paused_apps(root):
@@ -455,8 +470,8 @@ def step_if_idle(root, target, *, ids=(), observer='hermes', horizon=None):
             from provider_adapters.honcho_local import queue_errors
             native_errors = queue_errors(root, include_all=True)
         clock.advance(target)
-        after = snapshot(root, ids, observer)
-        if abs((datetime.fromisoformat(after['db_now']) - clock.now()).total_seconds()) > 3:
+        db_after = database_time(config)
+        if abs((instant(db_after) - clock.now()).total_seconds()) > 3:
             raise RuntimeError('Database did not observe the provider clock advance')
         path = root / 'provider-clock-steps.jsonl'
         with path.open('a') as stream:
@@ -465,7 +480,7 @@ def step_if_idle(root, target, *, ids=(), observer='hermes', horizon=None):
                 'to': clock.now().isoformat(), 'target': target.isoformat(),
                 'horizon': horizon.isoformat() if horizon is not None else None,
                 'native_errors_before': native_errors,
-                'pre_step': state, 'db_after': after['db_now'],
+                'pre_step': state, 'db_after': db_after,
                 'scope': 'apps paused; DB idle and recorded queue/embedding work checked'}) + '\n')
         return True
 
@@ -625,10 +640,6 @@ def audit_evidence(root, declared):
     errors = []
     def check(value, message):
         if not value: errors.append(message)
-    def instant(value):
-        result = datetime.fromisoformat(value)
-        if result.tzinfo is None: raise ValueError('clock evidence lacks timezone')
-        return result
     try:
         config = json.loads((root/CONFIG).read_text())
         startup = json.loads((root/'provider-clock-startup.json').read_text())
@@ -664,9 +675,7 @@ def audit_evidence(root, declared):
               config['gateway_clock'] == 'real' and config['source_timestamps'] == 'unchanged' and
               config['native_batching'] == 'unchanged', 'Honcho clock isolation declaration differs')
         provider_at = instant(startup['provider_at'])
-        check(abs((instant(startup['api_date'])-provider_at).total_seconds()) <= 5 and
-              abs((instant(startup['db_at'])-provider_at).total_seconds()) <= 5,
-              'Honcho native API/database clocks disagree')
+        check(_startup_clocks_agree(startup), 'Honcho native API/database clocks disagree')
         previous = provider_at
         previous_real = instant(startup['real_at'])
         steps = (root/'provider-clock-steps.jsonl').read_text().splitlines()

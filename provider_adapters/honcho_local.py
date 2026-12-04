@@ -51,6 +51,18 @@ def check_operator_condition(root):
     raise OperatorConditionHold('Honcho held by run-owned operator condition; native setup withheld')
 
 
+def read_database(container, sql, failure, *, timeout=15):
+    """Run a JSON-returning query in this run's PostgreSQL container."""
+    env = {k:v for k,v in os.environ.items() if k not in {
+        'DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'}}
+    proc = subprocess.run(['docker','--host=unix:///var/run/docker.sock','exec',container,
+        'psql','-U','postgres','-d','postgres','-X','-t','-A','-c',sql],
+        env=env, capture_output=True, text=True, timeout=timeout)
+    if proc.returncode:
+        raise RuntimeError(failure)
+    return json.loads(proc.stdout)
+
+
 def processing_snapshot(root,workspace,sessions):
     """Read causal message/queue telemetry from this run's native database."""
     settings=json.loads((root/'native-processing-settings.json').read_text())
@@ -77,13 +89,7 @@ def processing_snapshot(root,workspace,sessions):
             WHERE q.workspace_name={workspace} AND
                 ((s.name IN ({names}) AND q.task_type IN ('representation','summary'))
                  OR q.task_type='dream') ORDER BY q.id) t))"""
-    env={k:v for k,v in os.environ.items() if k not in {
-        'DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'}}
-    p=subprocess.run(['docker','--host=unix:///var/run/docker.sock','exec',
-        'pacbench-honcho-db-'+identity,'psql','-U','postgres','-d','postgres',
-        '-X','-t','-A','-c',sql],env=env,capture_output=True,text=True,timeout=15)
-    if p.returncode:raise RuntimeError('Native Honcho processing telemetry unavailable')
-    return json.loads(p.stdout)
+    return read_database('pacbench-honcho-db-'+identity, sql, 'Native Honcho processing telemetry unavailable')
 
 
 def queue_errors(root, *, include_all=False):
@@ -101,13 +107,7 @@ def queue_errors(root, *, include_all=False):
         ) t"""
     if include_all:
         sql = sql.replace(" AND q.task_type IN ('representation','summary','dream')", '')
-    env={k:v for k,v in os.environ.items() if k not in {
-        'DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'}}
-    p=subprocess.run(['docker','--host=unix:///var/run/docker.sock','exec',
-        'pacbench-honcho-db-'+identity,'psql','-U','postgres','-d','postgres',
-        '-X','-t','-A','-c',sql],env=env,capture_output=True,text=True,timeout=15)
-    if p.returncode:raise RuntimeError('Native Honcho queue error telemetry unavailable')
-    rows=json.loads(p.stdout)
+    rows=read_database('pacbench-honcho-db-'+identity, sql, 'Native Honcho queue error telemetry unavailable')
     for row in rows:
         error=row.pop('error')
         label,separator,_=error.partition(':')
@@ -377,10 +377,7 @@ print(json.dumps({'native_defaults_verified':deriver_limit is None and deriver_t
         sql="""SELECT COALESCE(json_agg(json_build_object('id',public_id,'session_id',session_name,
             'peer_id',peer_name,'content',content,'created_at',created_at,'metadata',metadata)),'[]'::json)
             FROM messages WHERE session_name LIKE 'source-%'"""
-        p=subprocess.run([*docker,'exec',name,'psql','-U','postgres','-d','postgres','-X','-t','-A','-c',sql],
-                         env=docker_env,capture_output=True,text=True,timeout=15)
-        if p.returncode:raise RuntimeError('Cannot verify persisted Honcho source messages')
-        actual=json.loads(p.stdout)
+        actual=read_database(name, sql, 'Cannot verify persisted Honcho source messages')
         ids=verify_persisted_messages(acknowledgments,actual)
         save(root/'diagnostic-store-reopen.json',{'scored':bool(daily),'verified_source_messages':len(actual),
             'original_native_ids':ids,'source_resubmissions':0,'queue_edits':0,

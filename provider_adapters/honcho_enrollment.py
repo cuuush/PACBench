@@ -11,10 +11,10 @@ import json
 import os
 import re
 from pathlib import Path
-import subprocess
 import sys
 
 from pacbench.evidence_store import save
+from .honcho_local import read_database
 
 LEGACY_PROTOCOL = 'honcho-chronological-membership-v1'
 PROTOCOL = 'honcho-chronological-membership-v2'
@@ -141,14 +141,7 @@ def native_snapshot(root, workspace, plans):
         'left_at',left_at)), '[]'::json) FROM session_peers
         WHERE workspace_name={literal(workspace)} AND session_name IN ({sessions})))"""
     identity = hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()[:12]
-    env = {k:v for k,v in os.environ.items() if k not in {
-        'DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'}}
-    proc = subprocess.run(['docker','--host=unix:///var/run/docker.sock','exec',
-        'pacbench-honcho-db-'+identity,'psql','-U','postgres','-d','postgres',
-        '-X','-t','-A','-c',sql], env=env, capture_output=True, text=True, timeout=15)
-    if proc.returncode:
-        raise RuntimeError('Honcho native membership telemetry unavailable')
-    return json.loads(proc.stdout)
+    return read_database('pacbench-honcho-db-'+identity, sql, 'Honcho native membership telemetry unavailable')
 
 
 def receipt_path(root, source):

@@ -257,7 +257,7 @@ def test_http_budget_and_auth_failures_are_safe(tmp_path):
         worker.join()
 
 
-def test_budget_refusal_is_429(tmp_path):
+def test_run_budget_refusal_is_terminal_for_native_clients(tmp_path):
     import threading
     import urllib.error
     import urllib.request
@@ -272,8 +272,9 @@ def test_budget_refusal_is_429(tmp_path):
                                      data=json.dumps({'model': MODEL}).encode(), headers={'Authorization': 'Bearer token'})
         with pytest.raises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(req)
-        assert error.value.code == 429
-        assert json.loads(error.value.read())['error']['type'] == 'budget_refused'
+        assert error.value.code == 402
+        refusal = json.loads(error.value.read())['error']
+        assert refusal['type'] == 'budget_refused' and refusal['code'] == 'insufficient_quota'
     finally:
         server.shutdown()
         server.server_close()

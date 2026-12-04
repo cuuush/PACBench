@@ -129,7 +129,7 @@ def test_public_session_forwards_with_key_enforces_cap_and_cleans_up(tmp_path, m
                 assert delivery(arm, turn, identifiers=[call['id']], protocol=NATIVE)['state'] == 'pass'
                 with pytest.raises(urllib.error.HTTPError) as error:
                     urllib.request.urlopen(req, timeout=2)
-                assert error.value.code == 429
+                assert error.value.code == 402
                 assert json.load(error.value)['error']['type'] == 'budget_refused'
                 with pytest.raises(SpendingBlocked, match='run spending limit'):
                     require_live_cost_boundary()
@@ -138,7 +138,7 @@ def test_public_session_forwards_with_key_enforces_cap_and_cleans_up(tmp_path, m
                 with pytest.raises(urllib.error.HTTPError) as error:
                     urllib.request.urlopen(urllib.request.Request(other_base + '/chat/completions',
                         data=small_body, headers={'Authorization': f'Bearer {token}'}), timeout=2)
-                assert error.value.code == 429
+                assert error.value.code == 402
                 raise RuntimeError('run failed')
     finally:
         upstream.shutdown()

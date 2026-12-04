@@ -140,7 +140,9 @@ def make_server(port, token, api_key, budget, *, send=None):
             except BudgetRefused as exc:
                 if str(exc) == 'upstream_payment_required':
                     return self._reply(402, b'{"error":{"type":"upstream_payment_required"}}')
-                return self._reply(429, b'{"error":{"type":"budget_refused"}}')
+                # A request that cannot fit the run cap cannot recover by retrying.
+                return self._reply(402, b'{"error":{"type":"budget_refused","code":"insufficient_quota",'
+                                        b'"message":"This request exceeds the PACBench run spending limit."}}')
             except AuthBlocked:
                 return self._reply(403, b'{"error":{"type":"upstream_auth_blocked"}}')
             except (ValueError, TypeError, json.JSONDecodeError):

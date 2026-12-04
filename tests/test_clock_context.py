@@ -63,6 +63,7 @@ def test_repeated_natural_question_uses_current_hook_and_request_not_old_turn(tm
     result=delivery(tmp_path,turn,before=['request1'],hook_before=1)
     assert result['state']=='pass' and result['api_input_ids']==['request2']
     assert result == delivery(tmp_path,turn,inputs=appended_rows(trace, start),hook_before=1)
+    assert result == delivery(tmp_path, turn, inputs=appended_rows(trace, start), hooks=[hook], hook_offset=1)
     assert result['native_query_index']==1
     assert delivery(tmp_path,turn,identifiers=['missing'],hook_index=1)['state']=='fail'
 

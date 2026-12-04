@@ -315,8 +315,7 @@ def run_turn(prompt: str, *, at: str, home: Path, allowlist: str,
                     preview.provider_clock = clock_record
                     preview.context_isolation = actual_context(home, preview.session_id, workspace)
                     _recover_tool_results(preview, home / 'state.db')
-                    capture_prefetch(preview, context_trace, context_before)
-                    capture_clock_context(preview, home, env, api_inputs_before, context_before)
+                    capture_turn_context(preview, home, env, api_inputs_before, context_before)
                     enforce_provider_tools(preview, env)
                     if not preview.policy_blocks and preview.context_isolation['state'] == 'pass':
                         on_answer_ready(preview)
@@ -340,8 +339,7 @@ def run_turn(prompt: str, *, at: str, home: Path, allowlist: str,
     if not result.timed_out and result.context_isolation['state'] != 'pass':
         result.policy_blocks += 1
     _recover_tool_results(result, home / "state.db")
-    capture_prefetch(result, context_trace, context_before)
-    capture_clock_context(result,home,env,api_inputs_before,context_before)
+    capture_turn_context(result, home, env, api_inputs_before, context_before)
     capture_prefetch_provenance(result,env)
     capture_provider_traces(result, env, provider_before)
     enforce_provider_tools(result, env)
@@ -377,18 +375,20 @@ def capture_prefetch_provenance(turn,env):
         turn.prefetch_provenance=observe(json.loads(env['PACBENCH_PREFETCH_PROVENANCE']),turn.prefetch_context)
 
 
-def capture_clock_context(turn,home,env,before,context_before):
+def capture_turn_context(turn, home, env, api_before, context_before):
     from pacbench.context_isolation import NATIVE_QUESTION as NATIVE
     from pacbench.context_isolation import delivery
+    hooks = capture_prefetch(turn, home.parent / 'context.jsonl', context_before)
     if env.get('PACBENCH_API_INPUT_TRACE') and env.get('PACBENCH_CLOCK_CONTEXT_PROTOCOL')==NATIVE:
         from pacbench.workflows.native import appended_rows
-        inputs = appended_rows(home.parent / 'api-inputs.jsonl', before)
-        turn.clock_context=delivery(home.parent,turn,inputs=inputs,hook_before=context_before.count(b'\n'),protocol=NATIVE)
+        inputs = appended_rows(home.parent / 'api-inputs.jsonl', api_before)
+        turn.clock_context = delivery(home.parent, turn, inputs=inputs, hooks=hooks,
+                                      hook_offset=context_before.count(b'\n'), protocol=NATIVE)
         if turn.clock_context['state']!='pass':turn.policy_blocks+=1
 
 
-def capture_prefetch(turn: TurnResult, path: Path, before: bytes) -> None:
-    """Attribute only a newly appended hook record for this exact turn.
+def capture_prefetch(turn: TurnResult, path: Path, before: bytes) -> list:
+    """Attribute one matching prefetch and return the verified appended hook rows.
 
     A failed startup can leave an earlier turn's final row in place. Missing,
     rotated, malformed or ambiguous evidence stays unknown, including when a
@@ -396,18 +396,19 @@ def capture_prefetch(turn: TurnResult, path: Path, before: bytes) -> None:
     """
     turn.prefetch_context = None
     if not turn.session_id:
-        return
+        return []
     try:
         current = path.read_bytes()
         if not current.startswith(before):
-            return
+            return []
         rows = [json.loads(line) for line in current[len(before):].decode().splitlines()]
         matches = [row for row in rows if isinstance(row, dict) and
                    row.get('session_id') == turn.session_id and row.get('query') == turn.prompt]
         if len(matches) == 1 and isinstance(matches[0].get('prefetch'), str):
             turn.prefetch_context = matches[0]['prefetch']
+        return rows
     except (OSError, UnicodeError, ValueError):
-        return
+        return []
 
 
 

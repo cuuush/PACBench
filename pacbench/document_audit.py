@@ -4,7 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
+from itertools import accumulate
 from pathlib import Path
 
 from pacbench.providers.honcho import audit_honcho_receipt
@@ -20,6 +21,25 @@ from pacbench.workflows.source_plan import (
     ready_sources,
     validate_evaluation_clocks,
 )
+
+
+def _ingestion_time_bounds(timeline, windows):
+    """For each possible cutoff, keep the latest prior finish and earliest future start."""
+    order = sorted(zip(timeline.finishes, timeline.rows, strict=True), key=lambda entry: entry[0])
+    floor = datetime.min.replace(tzinfo=timezone.utc)
+    ceiling = datetime.max.replace(tzinfo=timezone.utc)
+    starts, finishes = [], []
+    missing = False
+    for _, row in order:
+        usage = windows.get(row['id'], {})
+        captured = usage.get('state') == 'captured'
+        missing = missing or not captured
+        starts.append(datetime.fromisoformat(usage['started']) if captured else ceiling)
+        finishes.append(datetime.fromisoformat(usage['finished']) if captured else floor)
+    latest_finish = list(accumulate(finishes, max, initial=floor))
+    earliest_start = list(accumulate(reversed(starts), min, initial=ceiling))
+    earliest_start.reverse()
+    return latest_finish, earliest_start, missing
 
 
 def audit_ingestion(root, arm, messages, summary, *, import_only=False):
@@ -46,6 +66,7 @@ def audit_ingestion(root, arm, messages, summary, *, import_only=False):
     batches = list(releases)
     check(len(schedule)==len(batches),'source release schedule incomplete')
     honcho_work={};honcho_rosters={};cognee_prior=[]
+    ingestion_windows = {}
     cumulative=[]
     cumulative_mail=[]
     for row,(day,at,batch) in zip(schedule,batches):
@@ -93,6 +114,7 @@ def audit_ingestion(root, arm, messages, summary, *, import_only=False):
                       'email body differs from source')
                 check(item['folder']==('Sent' if m['from_owner'] else 'INBOX'), 'email ownership folder mismatch')
         record=json.loads((arm/row['file']).read_text())
+        ingestion_windows[row['id']] = record.get('usage', {})
         if record.get('delivery_journal'):
             delivery=record['delivery_journal'];path=arm/delivery['path']
             check(path.resolve().is_relative_to(arm.resolve()),'Unsafe native delivery receipt path')
@@ -270,15 +292,17 @@ def audit_ingestion(root, arm, messages, summary, *, import_only=False):
         check(not turns,'Import-only validation contains benchmark turns')
         check(not list((root/'model-calls').glob('*.json')),'Import-only validation contains judge calls')
     else:
-        validate_evaluation_clocks(schedule,[arm.name],[t['at'] for t in turns],summary['process_timezone'] or 'America/New_York',
-                                   chronological=bool(summary.get('evaluation_plan_hash')),version=version)
-    if summary.get('evaluation_plan_hash'):
+        timelines = validate_evaluation_clocks(schedule, [arm.name], [t['at'] for t in turns], zone,
+                                               chronological=bool(summary.get('evaluation_plan_hash')), version=version)
+    if summary.get('evaluation_plan_hash') and not import_only:
+        timeline = timelines[arm.name]
+        bounds = None
         plan=json.loads((root/'evaluation-plan.json').read_text())
         for row in plan['checks']:
             directory=arm/'turns'/row['id']
             if not (directory/'turn.json').exists():continue
             state=json.loads((directory/'source-state.json').read_text())
-            due=ready_sources(schedule,arm.name,row['at'],summary['process_timezone'] or 'America/New_York',version=version)
+            due = timeline.ready(row['at'])
             from pacbench.workflows.source_plan import source_state
             expected_source_state=(source_state(row['at'],[r['id'] for r in due]) if state.get('reference_version')==2 else
                       {'at':row['at'],'ingested_batches':[r['id'] for r in due],
@@ -286,17 +310,19 @@ def audit_ingestion(root, arm, messages, summary, *, import_only=False):
             check(state==expected_source_state,'Checkpoint source state has missing/future batches')
             usage=json.loads((directory/'usage.json').read_text())
             if usage.get('state')=='captured':
-                for batch in schedule:
-                    record=json.loads((arm/batch['file']).read_text())
-                    window=record.get('usage',{})
-                    check(window.get('state')=='captured','Missing ingestion chronology evidence')
-                    if window.get('state')=='captured':
-                        if batch in due:
-                            check(datetime.fromisoformat(window['finished'])<=datetime.fromisoformat(usage['started']),'Ingestion finished after its evaluation started')
-                        else:
-                            follow=directory/'followups/combined/usage.json'
-                            finished=json.loads(follow.read_text())['finished'] if follow.exists() else usage['finished']
-                            check(datetime.fromisoformat(window['started'])>=datetime.fromisoformat(finished),'Future ingestion began before earlier evaluation finished')
+                if bounds is None:
+                    bounds = _ingestion_time_bounds(timeline, ingestion_windows)
+                    check(not bounds[2], 'Missing ingestion chronology evidence')
+                latest_finish, earliest_start, _ = bounds
+                count = len(due)
+                if count:
+                    check(latest_finish[count] <= datetime.fromisoformat(usage['started']),
+                          'Ingestion finished after its evaluation started')
+                if count < len(schedule):
+                    follow = directory / 'followups/combined/usage.json'
+                    finished = json.loads(follow.read_text())['finished'] if follow.exists() else usage['finished']
+                    check(earliest_start[count] >= datetime.fromisoformat(finished),
+                          'Future ingestion began before earlier evaluation finished')
     if import_only and not (arm/'hermes-home/state.db').exists():return errors
     with sqlite3.connect(f'file:{arm/"hermes-home/state.db"}?mode=ro',uri=True) as db:
         actual=db.execute("SELECT session_id,content FROM messages WHERE role='user' ORDER BY id").fetchall()

@@ -230,6 +230,28 @@ def test_checkpoint_audit_keeps_native_conversation_and_source_state_independent
     assert 'Native Hermes user messages differ from evaluation questions' in audit_ingestion(root,arm,messages,summary)
 
 
+
+def test_ingestion_time_bounds_preserve_every_prior_finish_and_future_start():
+    from datetime import datetime, timezone, timedelta
+    from types import SimpleNamespace
+    from pacbench.document_audit import _ingestion_time_bounds
+
+    epoch = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    def stamp(n):
+        return epoch + timedelta(hours=n)
+
+    # Receipt order, scenario eligibility and real service completion can all differ.
+    timeline = SimpleNamespace(rows=[{'id': n} for n in ('b', 'a', 'c')],
+                               finishes=[stamp(i) for i in (2, 1, 3)])
+    windows = {key: {'state':'captured', 'started':stamp(start).isoformat(), 'finished':stamp(end).isoformat()}
+               for key, start, end in [('a', 2, 9), ('b', 5, 6), ('c', 3, 11)]}
+    latest, earliest, missing = _ingestion_time_bounds(timeline, windows)
+    assert not missing
+    assert latest[1:] == [stamp(9), stamp(9), stamp(11)]
+    assert earliest[:-1] == [stamp(2), stamp(3), stamp(3)]
+    del windows['b']
+    assert _ingestion_time_bounds(timeline, windows)[2]
+
 def test_native_source_handoff_or_project_context_cannot_hide_behind_receipt(trace):
     root, arm = trace
     with sqlite3.connect(arm / 'hermes-home/state.db') as db:

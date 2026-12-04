@@ -256,7 +256,7 @@ def judge_question(turn):
 
 
 def delivery(root, turn, *, before=(), identifiers=None, hook_before=0, hook_index=None,
-             protocol=SYSTEM_CLOCK_PROTOCOL, inputs=None, hooks=None):
+             protocol=SYSTEM_CLOCK_PROTOCOL, inputs=None, hooks=None, hook_offset=0):
     """Verify independently observed HTTP input and native provider query."""
     record={'protocol':protocol,'at':turn.at,'state':'fail',
             'query_sha256':hashlib.sha256(turn.prompt.encode()).hexdigest()}
@@ -316,9 +316,12 @@ def delivery(root, turn, *, before=(), identifiers=None, hook_before=0, hook_ind
             raise ValueError('No actual answer request; auxiliary calls cannot prove clock delivery')
         if hooks is None:
             hooks = input_rows(root / 'context.jsonl')
-        selected_hooks = enumerate(hooks) if hook_index is None else [(hook_index, hooks[hook_index])]
+        if hook_index is not None and hook_index < hook_offset:
+            raise ValueError('Native retrieval hook index precedes the supplied trace')
+        selected_hooks = (enumerate(hooks, start=hook_offset) if hook_index is None
+                          else [(hook_index, hooks[hook_index - hook_offset])])
         matches=[(index,h) for index,h in selected_hooks if index>=hook_before and
-                 (hook_index is None or index==hook_index) and h.get('session_id')==turn.session_id and
+                 isinstance(h, dict) and h.get('session_id')==turn.session_id and
                  h.get('query')==turn.prompt and h.get('prefetch')==turn.prefetch_context]
         if len(matches)!=1:
             raise ValueError('Native automatic-retrieval query differs from natural question')

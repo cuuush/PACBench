@@ -411,7 +411,8 @@ def test_pizza_fact_checklist_covers_each_frozen_criterion_once_in_order():
         assert list(rules['facts']) == [c['id'] for c in claims]
 
 
-def test_answer_first_calibration_runs_the_public_command_and_keeps_the_key_local(tmp_path, monkeypatch):
+@pytest.mark.parametrize('effort', ['none', 'low'])
+def test_answer_first_calibration_runs_the_public_command_and_keeps_the_key_local(tmp_path, monkeypatch, capsys, effort):
     from contextlib import nullcontext
     from types import SimpleNamespace
     from pacbench.__main__ import main
@@ -428,7 +429,7 @@ def test_answer_first_calibration_runs_the_public_command_and_keeps_the_key_loca
     output = tmp_path / 'calibration'
     received = []
     def client(**options):
-        assert options['reasoning_effort'] == 'none' and options['max_tokens'] == 2048
+        assert options['reasoning_effort'] == effort and options['max_tokens'] == 2048
         def respond(messages, *, response_format):
             prompt = messages[0]['content']
             schema = response_format['json_schema']['schema']['properties']['grades']
@@ -448,8 +449,14 @@ def test_answer_first_calibration_runs_the_public_command_and_keeps_the_key_loca
     monkeypatch.setattr(calibration, 'cli_inference_route', lambda *args: nullcontext())
     monkeypatch.setattr(calibration, 'client_settings', lambda project: ('http://offline', 'unused'))
     monkeypatch.setattr(calibration, 'ModelClient', client)
-    assert main(['calibrate', str(path), '--budget-usd', '1', '--output', str(output)]) == 1
-    rows = json.loads((output / 'summary.json').read_bytes())['results']
+    flags = ['--reasoning', 'low'] if effort == 'low' else []
+    assert main(['calibrate', str(path), '--budget-usd', '1', '--output', str(output), *flags]) == 1
+    report = json.loads((output / 'summary.json').read_bytes())
+    assert report['reasoning_effort'] == effort
+    output_text = capsys.readouterr().out
+    assert "street — I don't know." in output_text and 'Expected missed, judge returned correct.' in output_text
+    assert 'Ungraded — The model did not finish its answer' in output_text
+    rows = report['results']
     assert received == ['Pine Street.', "I don't know.", 'Oak St.']
     assert [r['matched'] for r in rows] == [True, False, False]
     assert rows[2]['actual'] is None and all((output / r['receipt']).exists() for r in rows)

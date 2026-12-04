@@ -42,7 +42,9 @@ choose a new destination. Keep the sibling `<output>.openrouter-private/` direct
 with your local run if you need its spending records.
 
 Providers run concurrently. The spending ledger records how long each hosted
-request waited for budget admission. While a provider is running, its
+request waited for budget admission. `python3 -m pacbench costs` reports the
+sum of those waits by phase and the number of requests with a measurement.
+While a provider is running, its
 `evaluation.json` lists the question order and `turns/<id>/status.json` records
 each outcome. The finished evaluation contains the full ordered results.
 
@@ -53,9 +55,10 @@ the corpus once, then reuse the frozen directory for each comparison.
 To check question scope first, run `python3 -m pacbench calibrate specs/pizza_week.json`.
 It saves the author’s example answers and expected grades and counts how many
 facts have examples of a correct, contradictory and missing answer. Add
-`--question pizza-final-details` to print the Friday plan question, its required facts
-and sample replies. Add `--budget-usd AMOUNT` to test the selected examples with
-reasoning off before starting any provider.
+`--question pizza-final-details` to see the reference answer, the exact choices the
+judge sees for each outing, and graded examples. Use `--question pizza-lunch-street`
+to inspect the separate address question. Add `--budget-usd AMOUNT` to test the selected
+examples with reasoning off, or include `--reasoning low` to test the same answer key at low effort.
 Generation and evaluation each take their own spending limit.
 [Spec format and examples](docs/authoring-options.md)
 

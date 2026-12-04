@@ -59,6 +59,7 @@ def main(argv=None):
     parser.add_argument('--question', metavar='ID', help='show and test the examples for one question')
     parser.add_argument('--output', type=Path, help='new directory for examples and results')
     parser.add_argument('--budget-usd', help='test the examples using a bounded OpenRouter session')
+    parser.add_argument('--reasoning', choices=('none', 'low'), default='none', help='reasoning effort for the calibration judge')
     args = parser.parse_args(argv)
     try:
         cases = examples(read_spec(args.spec), args.week_start, question_id=args.question)
@@ -73,12 +74,18 @@ def main(argv=None):
     complete = sum(len(labels) == len(VERDICTS) for labels in covered.values())
     print(f'{complete}/{len(covered)} facts have examples for yes, wrong and missing.')
     if args.question:
-        print(cases[0]['question'])
-        for index, fact in enumerate(cases[0]['facts']):
+        first = cases[0]
+        print(first['question'])
+        print(f"Reference answer — {first['reference']}  [{', '.join(first['expected'])}]")
+        for index, fact in enumerate(first['facts']):
             missing = [v for v in VERDICTS if v not in covered[args.question, index]]
             gap = f" (no example for {', '.join(missing)})" if missing else ''
             print(f'  {index + 1}. {fact}{gap}')
-        for case in cases:
+            if 'choices' in first:
+                field = first['choices'][index]
+                print(f"     {field['ask']}")
+                print('     ' + ' | '.join(f'{label} = {field[label]}' for label in VERDICTS))
+        for case in cases[1:]:
             print(f"  {case['answer']}  [{', '.join(case['expected'])}]")
     if args.budget_usd is None:
         output.mkdir(parents=True, exist_ok=False)
@@ -91,10 +98,10 @@ def main(argv=None):
         base, token = client_settings('pacbench-judge')
         judge = ModelClient(key=token, model=MODEL, record_dir=output / 'model-calls',
                             url=base + '/chat/completions', max_tokens=2048,
-                            reasoning_effort='none', max_attempts=1)
+                            reasoning_effort=args.reasoning, max_attempts=1)
         rows = []
         report = {'state': 'running', 'cases_hash': plan['cases_hash'], 'model': MODEL,
-                  'endpoint': ENDPOINT, 'reasoning_effort': 'none', 'results': rows}
+                  'endpoint': ENDPOINT, 'reasoning_effort': args.reasoning, 'results': rows}
         try:
             for case in cases:
                 result = {'question_id': case['question_id'], 'actual': None}
@@ -113,7 +120,16 @@ def main(argv=None):
                     result['actual'] = list(grades.values())
                 except UnusableJudgeResponse as error:
                     result['error'] = str(error)
-                result['matched'] = result['actual'] == [VERDICTS[v] for v in case['expected']]
+                expected = [VERDICTS[label] for label in case['expected']]
+                result['matched'] = result['actual'] == expected
+                if not result['matched']:
+                    print(f"{case['question_id']} — {case['answer']}")
+                    if result['actual'] is None:
+                        print(f"  Ungraded — {result['error']}")
+                    else:
+                        for fact, want, got in zip(case['facts'], expected, result['actual'], strict=True):
+                            if want != got:
+                                print(f'  {fact} Expected {want}, judge returned {got}.')
                 rows.append(result)
         except (OSError, RuntimeError) as error:
             report['error'] = str(error)

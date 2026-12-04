@@ -136,6 +136,10 @@ def ensure_ready(provider,row,checks,context,root,env,directory):
     if provider not in ASYNC:return
     required=dependencies(row,checks,context)
     if not required:return
+    if provider == 'honcho' and (root / 'provider-clock.json').is_file():
+        # Age accepted writes before reading them. Ordinary turns stage once at admission.
+        from provider_adapters.honcho_clock import stage_turn
+        stage_turn(root, row['at'], env)
     from . import harness
     turns=[json.loads((root/'turns'/r['id']/'turn.json').read_text()) for r in required]
     summary=root.parent.parent/'summary.json'

@@ -332,11 +332,6 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
             ingest_pending(needed, ingested, failed_batches, output, root, provider, env,
                            source_timezone, stop_file)
             if not (root/'pre-recall-isolation.json').exists():record_recall_isolation(root)
-            if simulated:
-                from provider_adapters.honcho_clock import stage_turn
-                # Age any genuine capture work before checking a later
-                # session's dependency; never flush or backdate that work.
-                stage_turn(root, row['at'], env)
             if evaluations:
                 from pacbench.native_writes import ensure_ready
                 ensure_ready(provider,row,checks_by_id,evaluation_plan['context'],root,env,directory)

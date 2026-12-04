@@ -21,6 +21,19 @@ def test_dependencies_wait_only_when_a_public_instruction_crosses_sessions():
     assert dependencies({**later, 'requires': ['edit', 'original']}, indexed, 'shared') == [earlier, first]
 
 
+def test_honcho_only_stages_early_for_cross_session_writes(tmp_path, monkeypatch):
+    record = Mock()
+    monkeypatch.setattr('provider_adapters.honcho_clock.stage_turn', record)
+    (tmp_path / 'provider-clock.json').touch()
+    checks = index_checks([({'id': 'earlier', 'session': 'first'}, None, None)])
+    row = {'id': 'later', 'at': '2026-10-11T21:02:00-04:00', 'session': 'second'}
+    ensure_ready('honcho', row, checks, 'shared', tmp_path, {}, tmp_path)
+    record.assert_not_called()
+    with pytest.raises(FileNotFoundError):
+        ensure_ready('honcho', {**row, 'requires': ['earlier']}, checks, 'shared', tmp_path, {}, tmp_path)
+    record.assert_called_once_with(tmp_path, row['at'], {})
+
+
 def test_only_successful_native_write_receipts_supply_ids():
     t={'session_id':'real-session','tool_results':[
         {'tool':'supermemory_store','success':True,'text':'{"id":"accepted-document"}'},

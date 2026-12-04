@@ -110,6 +110,7 @@ class Budget:
         self._dispatch = threading.local()
         self._settled = threading.Condition()
         self._active = Counter()  # Unsettled reservations by project.
+        self._waiting_bounds = set()
         self._closed_projects = {}
         self.ledger = Ledger(self.path, self.config, new_run=new_run)
 
@@ -205,7 +206,9 @@ class Budget:
                     raise ConnectionAbortedError('Client closed before budget admission')
                 if self._reserve(row, request, bound, peer_ports, queued):
                     break
-                self._settled.wait()
+                # A bound that just failed cannot fit until a reservation settles.
+                self._waiting_bounds.add(bound)
+                self._settled.wait_for(lambda: bound not in self._waiting_bounds or project in self._closed_projects)
             self._active[project] += bound
         stop = None
         try:
@@ -246,6 +249,7 @@ class Budget:
                     self._active[project] -= bound
                     if not self._active[project]:
                         del self._active[project]
+                    self._waiting_bounds.clear()
                     self._settled.notify_all()
 
     def _check_provider_settlement(self, project, row):
@@ -287,6 +291,8 @@ class Budget:
                 stop = {'reason': 'budget_refused', 'project': row['project'], 'accounted_usd': str(total),
                         'requested_bound_usd': str(bound), 'observed_at': datetime.now(timezone.utc).isoformat()}
                 db.execute('UPDATE run SET stopped=?', (json.dumps(stop),))
+                self._waiting_bounds.clear()
+                self._settled.notify_all()
         raise BudgetRefused('budget_refused')
 
     def _response(self, row, request, maximum, bound, status, data):

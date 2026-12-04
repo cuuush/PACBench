@@ -171,7 +171,10 @@ def test_openviking_resource_ready_waits_for_background_global_completion(
     assert stages==expected+['shutdown']
     assert value['completion_protocol']=='openviking-global-import-readiness-v4'
     from pacbench.providers.openviking import audit_openviking_receipt
-    assert bool(audit_openviking_receipt(value)) is (not expected_ready)
+    issues = audit_openviking_receipt(value)
+    assert bool(issues) is (not expected_ready)
+    if issues:
+        assert value['readiness'] == issues[0]
 
 
 def test_openviking_global_protocol_requires_its_native_witness():

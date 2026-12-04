@@ -431,7 +431,7 @@ def hindsight(source,root,at,processing_at):
 
 
 def openviking(source,root,at,processing_at):
-    from pacbench.providers import provider_module
+    from pacbench.providers import openviking as viking, provider_module
     OpenVikingMemoryProvider = provider_module("openviking").OpenVikingMemoryProvider
     from pacbench.gateway_client import validate_route
     cfg=json.loads((root/'ov.conf').read_text())
@@ -453,41 +453,27 @@ def openviking(source,root,at,processing_at):
         result=p._client.post('/api/v1/resources',{'temp_file_id':upload,
             'source_name':source.name+'.txt','wait':True,'timeout':PROCESSING_TIMEOUT_S-60},
             timeout=PROCESSING_TIMEOUT_S-30)
-        native=result.get('result',{})
-        queues=native.get('queue_status')
-        ready=(native.get('status')=='success' and not native.get('errors') and
-            bool(native.get('root_uri')) and isinstance(queues,dict) and bool(queues) and not any(
-                not isinstance(q,dict) or q.get('errors') or q.get('error_count',0)
-                for q in queues.values()))
-        global_completion=None;global_observation=None;global_waits=0
-        if ready:
-            from pacbench.providers.openviking import native_queue_barrier
-            barrier = native_queue_barrier(p._client.get, p._client.post, deadline=deadline, wait_first=True)
-            global_completion = barrier['completion']
-            global_observation = barrier['observation']
-            global_waits = barrier['waits']
-            ready = barrier['state'] == 'ready'
-        artifacts=None;failure_log=None;model_responses=None
-        if ready:
-            from pacbench.providers.openviking import openviking_generated_artifacts
-            artifacts=openviking_generated_artifacts(cfg['storage']['workspace'])
-            from pacbench.providers.openviking import openviking_failure_log, openviking_response_evidence
-            failure_log=openviking_failure_log(root/'openviking-server.log')
+        receipt = dict(interface='OpenViking temp_upload + resources(wait=True)', result=result,
+                       completion_protocol='openviking-global-import-readiness-v4', native_global_wait_count=0,
+                       native_global_queue_completion=None, native_global_queue_observation=None,
+                       native_generated_artifact_check=None, native_failure_log_check=None, native_model_response_check=None)
+        barrier = None
+        if viking.resource_processing_complete(result):
+            barrier = viking.native_queue_barrier(p._client.get, p._client.post, deadline=deadline, wait_first=True)
+            receipt.update(native_global_queue_completion=barrier['completion'], native_global_queue_observation=barrier['observation'],
+                           native_global_wait_count=barrier['waits'])
+        if barrier and barrier['state'] == 'ready':
+            receipt['native_generated_artifact_check'] = viking.openviking_generated_artifacts(cfg['storage']['workspace'])
+            receipt['native_failure_log_check'] = viking.openviking_failure_log(root/'openviking-server.log')
             after = activity_snapshot(roles, before)
             if clean_start and after['state'] == 'captured':
                 rows = [row for row in after['calls'] if row.get('role') == 'memory_provider'
                         and row['id'] not in previous]
                 if all(row.get('finished') for row in rows):
-                    model_responses = openviking_response_evidence(rows)
-            ready=(artifacts['state']=='complete' and failure_log['state']=='complete'
-                and (model_responses or {}).get('state')=='complete')
-        return {'ready':ready,'interface':'OpenViking temp_upload + resources(wait=True)',
-                'result':result,'completion_protocol':'openviking-global-import-readiness-v4',
-                'native_global_queue_completion':global_completion,
-                'native_global_queue_observation':global_observation,'native_global_wait_count':global_waits,
-                'native_generated_artifact_check':artifacts,
-                'native_failure_log_check':failure_log,'native_model_response_check':model_responses,
-                'readiness':'All scheduled native resource and global queue processing completed, including ancestor summaries; no errors or pending work'}
+                    receipt['native_model_response_check'] = viking.openviking_response_evidence(rows)
+        errors = viking.audit_openviking_receipt(receipt)
+        readiness = errors[0] if errors else 'All scheduled native resource and global queue processing completed, including ancestor summaries; no errors or pending work'
+        return {**receipt, 'ready': not errors, 'readiness': readiness}
     finally:p.shutdown()
 
 

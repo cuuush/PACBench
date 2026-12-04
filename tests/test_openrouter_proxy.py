@@ -153,6 +153,53 @@ def test_run_owned_budget_checks_pending_settlement_before_terminal_refusal(tmp_
     assert len(b.snapshot()) == 1
 
 
+def test_permanent_refusal_releases_waiters_while_dispatched_work_settles(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from pacbench.run_budget import BudgetRefused
+
+    b = Budget(tmp_path / 'ledger.json', cap='0.00017', context_tokens=100, prompt_per_million='1',
+               completion_per_million='2', max_completion_tokens=50, new_run=True)
+    entered, queued, finish = Event(), Event(), Event()
+    response = 200, b'{"usage":{"cost":0.00001,"prompt_tokens":3,"completion_tokens":2}}'
+    reserve = b._reserve
+
+    def observe(*args):
+        admitted = reserve(*args)
+        if not admitted:
+            queued.set()
+        return admitted
+
+    def slow(_):
+        entered.set()
+        assert finish.wait(5)
+        return response
+
+    def unexpected(_):
+        pytest.fail('unfunded request reached upstream')
+
+    monkeypatch.setattr(b, '_reserve', observe)
+    with ThreadPoolExecutor(2) as workers:
+        active = workers.submit(b.request, 'active', {'model': MODEL, 'max_tokens': 20}, slow)
+        try:
+            assert entered.wait(2)
+            pending = workers.submit(b.request, 'waiting', {'model': MODEL, 'max_tokens': 10}, unexpected)
+            assert queued.wait(2)
+            with pytest.raises(BudgetRefused):
+                b.request('over-cap', {'model': MODEL, 'max_tokens': 50}, unexpected)
+            with pytest.raises(BudgetRefused):
+                pending.result(timeout=2)
+            assert not active.done()
+        finally:
+            finish.set()
+        assert active.result(timeout=2) == response
+    saved = json.loads(b.path.read_bytes())
+    assert saved == b.ledger.state()
+    row, = saved['calls']
+    assert (row['project'], row['state'], row['accounted']) == ('active', 'settled', '0.00001')
+    assert saved['spending_stop']['project'] == 'over-cap'
+
+
 def test_incremental_snapshot_preserves_order_and_scope_for_older_pending_ids(tmp_path):
     b = budget(tmp_path / 'ledger.sqlite3')
     reply = b'{"usage":{"cost":0.00001,"prompt_tokens":3,"completion_tokens":2}}'

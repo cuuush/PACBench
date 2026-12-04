@@ -76,7 +76,8 @@ class Ledger:
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             yield db
-        if self.json_path:
+            changed = db.total_changes
+        if self.json_path and changed:
             # Callers explicitly using the historical JSON filename still receive
             # live JSON. Public runs export once after all proxy workers drain.
             with self.json_path.open('r+b') as output:

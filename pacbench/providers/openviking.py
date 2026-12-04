@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -610,14 +611,16 @@ def openviking_observer_state(value):
 
 def openviking_generated_artifacts(workspace):
     """Read-only check for native unresolved summary placeholders after drain."""
-    files=[]
-    for name in ('.overview.md','.abstract.md'):
-        for path in sorted((Path(workspace)/'viking').rglob(name)):
-            body=path.read_bytes()
-            failed=any(marker in body for marker in (
-                b'[Directory overview is not generated]',b'[Directory overview is not ready]',b'[Directory abstract is not ready]'))
-            files.append({'path':str(path.relative_to(workspace)),
-                'sha256':hashlib.sha256(body).hexdigest(),'failed_placeholder':failed})
+    summaries = (Path(folder) / name for folder, dirs, entries in os.walk(Path(workspace) / 'viking')
+                 for name in ('.overview.md', '.abstract.md') if name in entries or name in dirs)
+    files = []
+    # Walk the store once and preserve the overview-first order of saved receipts.
+    for path in sorted(summaries, key=lambda p: (p.name == '.abstract.md', p)):
+        body = path.read_bytes()
+        failed = any(marker in body for marker in (
+            b'[Directory overview is not generated]', b'[Directory overview is not ready]', b'[Directory abstract is not ready]'))
+        files.append({'path': str(path.relative_to(workspace)), 'sha256': hashlib.sha256(body).hexdigest(),
+                      'failed_placeholder': failed})
     return {'state':'complete' if files and not any(f['failed_placeholder'] for f in files) else 'incomplete',
         'files':files,'scope':'Native generated summary artifacts read without alteration; queue health alone can conceal model failures.'}
 
@@ -631,10 +634,11 @@ OPENVIKING_FAILURE_MARKERS=(
 def openviking_failure_log(path):
     path=Path(path)
     if not path.is_file():return {'state':'unproven','failures':[]}
-    failures=[{'line':i+1,'marker':marker} for i,line in enumerate(path.read_text(errors='replace').splitlines())
+    raw=path.read_bytes()
+    failures=[{'line':i+1,'marker':marker} for i,line in enumerate(raw.decode(errors='replace').splitlines())
               for marker in OPENVIKING_FAILURE_MARKERS if marker in line]
     return {'state':'incomplete' if failures else 'complete','failures':failures,
-        'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
+        'sha256':hashlib.sha256(raw).hexdigest()}
 
 
 def openviking_response_evidence(rows):
@@ -649,13 +653,17 @@ def openviking_response_evidence(rows):
         'requests':results,'scope':'Every request in the isolated import; native recovery would need separately reviewed evidence.'}
 
 
+def resource_processing_complete(response):
+    native = response.get('result') if isinstance(response, dict) else None
+    if not isinstance(native, dict) or native.get('status') != 'success' or native.get('errors') or not native.get('root_uri'):
+        return False
+    queues = native.get('queue_status')
+    return isinstance(queues, dict) and bool(queues) and all(
+        isinstance(q, dict) and not q.get('errors') and not q.get('error_count', 0) for q in queues.values())
+
+
 def audit_openviking_receipt(result):
-    native=result.get('result',{}).get('result',{})
-    queues=native.get('queue_status')
-    if (native.get('status')!='success' or native.get('errors') or not native.get('root_uri') or
-            not isinstance(queues,dict) or not queues or any(
-                not isinstance(q,dict) or q.get('errors') or q.get('error_count',0)
-                for q in queues.values())):
+    if not resource_processing_complete(result.get('result')):
         return ['OpenViking native semantic/vector processing did not succeed']
     if result.get('completion_protocol') is not None:
         global_value=result.get('native_global_queue_completion') or {}

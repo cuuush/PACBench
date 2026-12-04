@@ -213,6 +213,9 @@ def public_session(output, spend_limit_usd, *, before_start=None):
     (evidence / 'catalog.json').write_text(json.dumps(catalog, indent=2) + '\n', encoding='utf-8')
     with contextlib.ExitStack() as stack:
         from .evidence_store import save
+        # Closing the last SQLite connection checkpoints the WAL. Keep it open across worker calls.
+        keeper = stack.enter_context(contextlib.closing(budget.ledger.connect()))
+        keeper.execute('SELECT 1 FROM run').fetchone()
         stack.callback(lambda: save(evidence / 'ledger.json', budget.ledger.state()))
         try:
             access = stack.enter_context(running_proxy(budget, api_key=api_key))

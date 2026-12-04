@@ -20,6 +20,7 @@ MEMCAL_CONTEXT_REVISION = 'dac7214006b84ec364ecbcd9472daca7db588a25'
 MEMCAL_OPERATIONS_CONDITION = 'wiki-preference-operations-review-c19d216-v1'
 MEMCAL_OPERATIONS_REVISION = 'c19d216a7e5dd3913f69ab79c24d2d339bacef16'
 LEGACY_MEMOS_MODEL_CACHE = Path('/workspace/shared/pacbench-memos-models')
+HINDSIGHT_PG0_INSTALLATION = Path('vendor/venv-hindsight/share/pg0-0.16.1')
 
 
 def memcal_pin():

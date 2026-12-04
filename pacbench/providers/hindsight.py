@@ -337,12 +337,18 @@ def _provision_hindsight(arm):
     os.chmod(folder/'config.json',0o600)
     env.update(hindsight_env)
     if not resume or arm.inference_route == 'openrouter':
-        from pacbench.provider_versions import hindsight_model_cache
+        from pacbench.provider_versions import HINDSIGHT_PG0_INSTALLATION, hindsight_model_cache
 
         cache = str(hindsight_model_cache(harness.REPO))
         env.update(HF_HUB_CACHE=cache, SENTENCE_TRANSFORMERS_HOME=cache)
         if arm.inference_route == 'openrouter':
             env['HF_HUB_OFFLINE'] = '1'
+            state = Path(env['HOME']) / '.pg0'
+            if not resume or (state / 'instances' / ('hindsight-embed-pacbench-' + run_id)).is_dir():
+                env['PG0_HOME'] = str(state)
+            installed = harness.REPO / HINDSIGHT_PG0_INSTALLATION
+            if installed.is_dir() and not {'PG0_EXECUTABLE', 'PG0_INSTALLATION_DIR'}.intersection(os.environ):
+                env['PG0_INSTALLATION_DIR'] = str(installed)
     # Ordinary provisioning creates an empty bank, not starter memories or a
     # benchmark mission. Recall of a nonexistent bank is otherwise a 404.
     bootstrap='''
@@ -371,6 +377,8 @@ finally:p.close()
                         env={**os.environ,**env,'HERMES_HOME':str(home.resolve())},
                         cwd=harness.ISOLATED_TREE,capture_output=True,text=True,timeout=startup_timeout)
     save(root/'native-bank-setup.json',{'route':'Self-hosted Hindsight native server; create_bank defaults; no starter facts',
+         'pg0_home':env.get('PG0_HOME', os.environ.get('PG0_HOME', str(Path(env['HOME']) / '.pg0'))),
+         'pg0_installation_dir':env.get('PG0_INSTALLATION_DIR', os.environ.get('PG0_INSTALLATION_DIR')),
          'startup_llm_ping_enabled':env.get('HINDSIGHT_API_SKIP_LLM_VERIFICATION',
              os.getenv('HINDSIGHT_API_SKIP_LLM_VERIFICATION','false')).lower() != 'true',
          'returncode':proc.returncode,'stdout':proc.stdout.replace(key,'<gateway-token>'),

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -190,6 +191,33 @@ def test_cognee_tokenizer_offline_check_uses_runtime_cache(monkeypatch):
     monkeypatch.setattr(bootstrap.subprocess, 'run', run)
     with pytest.raises(RuntimeError, match='unavailable in the local Hugging Face cache'):
         bootstrap.cognee_tokenizer(offline=True)
+
+
+def test_hindsight_publishes_only_complete_postgres_software(monkeypatch, tmp_path):
+    monkeypatch.setattr(bootstrap, 'ROOT', tmp_path)
+    monkeypatch.setenv('PG0_EXECUTABLE', '/outside/pg0')
+    destination = tmp_path / bootstrap.HINDSIGHT_PG0_INSTALLATION
+    attempts = []
+
+    def extract(args, *, env, **kwargs):
+        binaries, state = Path(env['PG0_INSTALLATION_DIR']), Path(env['PG0_HOME'])
+        assert not destination.exists() and 'PG0_EXECUTABLE' not in env
+        state.mkdir()
+        (state/'trial-data').touch()
+        binaries.mkdir()
+        (binaries/'postgres').touch()
+        attempts.append(binaries)
+        if len(attempts) == 1:
+            raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(bootstrap.subprocess, 'run', extract)
+    with pytest.raises(subprocess.CalledProcessError):
+        bootstrap.install_hindsight_postgres()
+    assert not destination.exists()
+    bootstrap.install_hindsight_postgres()
+    bootstrap.install_hindsight_postgres()
+    assert len(attempts) == 2 and list(destination.iterdir()) == [destination/'postgres']
+    assert list(destination.parent.iterdir()) == [destination]
 
 
 def test_hindsight_warmup_and_offline_check_share_native_cache(monkeypatch, tmp_path):

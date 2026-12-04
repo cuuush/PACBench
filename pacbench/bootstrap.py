@@ -19,6 +19,7 @@ from pacbench.providers.cognee import PINS as COGNEE_PINS
 from pacbench.providers.reme import PINS as REME_PINS
 
 from .provider_versions import (
+    HINDSIGHT_PG0_INSTALLATION,
     MEMCAL_REVISION,
     hindsight_model_cache,
     huggingface_model_cache,
@@ -302,6 +303,26 @@ json.loads(Path(hf_hub_download(repo, 'tokenizer_config.json', local_files_only=
         raise
 
 
+def install_hindsight_postgres():
+    """Use the pinned wheel to extract its binaries once, in a disposable cluster."""
+    destination = ROOT / HINDSIGHT_PG0_INSTALLATION
+    if destination.is_dir():
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+        binaries = Path(staging) / 'installation'
+        env = environment()
+        env.pop('PG0_EXECUTABLE', None)
+        env.update(PG0_HOME=str(Path(staging) / 'state'), PG0_INSTALLATION_DIR=str(binaries))
+        subprocess.run([str(ROOT / 'vendor/venv-hindsight/bin/python'), '-c',
+                        'from pg0 import Pg0\nwith Pg0(): pass'], cwd=ROOT, env=env, check=True)
+        try:
+            binaries.rename(destination)
+        except OSError:
+            if not destination.is_dir():  # Another completed install may have won the rename.
+                raise
+
+
 def hindsight_models(*, offline):
     cache = str(hindsight_model_cache(ROOT))
     env = environment()
@@ -397,6 +418,7 @@ def install(name):
         cognee_tokenizer(offline=False)
     elif name == 'hindsight':
         venv(name, ['hindsight-all==1.2.1'], cpu_torch=True)
+        install_hindsight_postgres()
     elif name == 'openviking':
         venv(name, ['openviking==0.5.4.1'])
     elif name == 'memos':

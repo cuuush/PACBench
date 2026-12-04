@@ -13,6 +13,7 @@ from contextlib import closing, contextmanager
 from uuid import uuid4
 
 from pacbench.gateway_client import loopback_url
+from .cognee_capture_witness import original_path
 
 
 class QualificationError(RuntimeError):
@@ -32,21 +33,34 @@ def native_client(home, endpoint):
         yield backend
 
 
-def dataset_ids(backend, dataset_id, remaining, error=QualificationError):
-    seen = set()
-    for offset in range(0, 100001, 100):
-        page = backend.list_dataset_data(dataset_id=dataset_id, timeout=remaining(), limit=100, offset=offset)
-        if not isinstance(page, list) or len(page) > 100:
+def dataset_documents(backend, dataset_id, remaining, error=QualificationError):
+    documents = {}
+    page_size = 1000  # Maximum supported by Cognee's dataset API.
+    for offset in range(0, 1_000_001, page_size):
+        page = backend.list_dataset_data(dataset_id=dataset_id, timeout=remaining(), limit=page_size, offset=offset)
+        if not isinstance(page, list) or len(page) > page_size:
             raise error('Invalid native document page')
         for row in page:
             ident = row.get('id') if isinstance(row, dict) else None
-            if not isinstance(ident, str) or not ident or ident in seen:
+            if not isinstance(ident, str) or not ident or ident in documents:
                 raise error('Duplicate or invalid Cognee document ID')
-            seen.add(ident)
-            yield ident
-        if len(page) < 100:
-            return
+            if row.get('datasetId', dataset_id) != dataset_id:
+                raise error('Cognee document belongs to another dataset')
+            documents[ident] = row
+        if len(page) < page_size:
+            return documents
     raise error('Native document listing exceeds bound')
+
+
+def stored_bytes(backend, dataset_id, row, store, timeout):
+    """Read the original named by the live dataset listing, just as Cognee's raw route does."""
+    if store is not None and row.get('datasetId') == dataset_id and 'rawDataLocation' in row:
+        raw = original_path(store, row['rawDataLocation']).read_bytes()
+        # Cognee unseals encrypted files and its Hermes client unwraps JSON string literals.
+        if not raw.startswith((b'COGNEEENC\x01', b'"')):
+            raw.decode('utf-8')  # The native text client rejects malformed text.
+            return raw
+    return backend.read_raw_data(dataset_id=dataset_id, data_id=row['id'], timeout=timeout).encode()
 
 
 def open_dataset(backend, service_url, dataset, text, timeout, poll_interval, clock):
@@ -135,7 +149,7 @@ def qualify_document(backend, *, service_url, dataset, text, timeout=300,
 
 def qualify_incremental_document(backend, *, service_url, dataset, text, prior,
         processing_status, timeout=600, poll_interval=1,
-        clock=time.monotonic, sleep=time.sleep,native_captures=(), blocking_upload=None):
+        clock=time.monotonic, sleep=time.sleep,native_captures=(), blocking_upload=None, root=None):
     """Witness this new item's extraction, independent of an older run status.
 
     `prior` contains only previously verified source IDs and raw-content hashes.
@@ -143,13 +157,14 @@ def qualify_incremental_document(backend, *, service_url, dataset, text, prior,
     resubmitted. A pre-existing completion for another item cannot pass.
     """
     expected_url, dataset_id, remaining = open_dataset(backend, service_url, dataset, text, timeout, poll_interval, clock)
-    before = set(dataset_ids(backend, dataset_id, remaining))
+    before = dataset_documents(backend, dataset_id, remaining)
+    store = root.resolve() / 'cognee-data' if root is not None else None
     expected={p['data_id']:p['source_sha256'] for p in [*prior,*native_captures]}
-    if len(expected)!=len(prior)+len(native_captures) or set(expected)!=before:
+    if len(expected)!=len(prior)+len(native_captures) or expected.keys()!=before.keys():
         raise QualificationError('Dataset differs from verified prior source receipts')
     for identifier,digest in expected.items():
-        actual=backend.read_raw_data(dataset_id=dataset_id,data_id=identifier,timeout=remaining())
-        if hashlib.sha256(actual.encode()).hexdigest()!=digest:
+        actual = stored_bytes(backend, dataset_id, before[identifier], store, remaining())
+        if hashlib.sha256(actual).hexdigest()!=digest:
             raise QualificationError('Previously delivered native source changed')
     source_hash=hashlib.sha256(text.encode()).hexdigest()
     if source_hash in expected.values():
@@ -166,7 +181,7 @@ def qualify_incremental_document(backend, *, service_url, dataset, text, prior,
         status=backend.dataset_pipeline_status(dataset_id=dataset_id,pipeline='cognify_pipeline',timeout=remaining())
         if not statuses or statuses[-1]!=status:statuses.append(status)
         if status=='DATASET_PROCESSING_ERRORED':raise QualificationError('Native incremental extraction failed')
-        docs = set(dataset_ids(backend, dataset_id, remaining))
+        docs = dataset_documents(backend, dataset_id, remaining).keys()
         if not expected.keys() <= docs or len(docs)>len(expected)+1:
             raise QualificationError('Unexpected native document addition/removal')
         added = docs - expected.keys()

@@ -8,28 +8,30 @@ from pacbench.gateway_reuse import atomic
 from pacbench.hermes_gateway import GatewayLifecycleError
 from .cognee_capture_witness import CaptureHistory
 from .cognee_completion import completed, pipeline_rows, require_idle
-from .cognee_local import dataset_ids, native_client
+from .cognee_local import dataset_documents, native_client, stored_bytes
 
 
-def verified_promotions(backend, dataset_id, sealed, native_session, history):
+def verified_promotions(backend, dataset_id, sealed, native_session, history, root):
     # A close can promote a suffix ending in this exact turn.
     header = f'Session ID: {native_session}\n\n'.encode()
     transcript = None
-    remaining = set(sealed)
+    documents = dataset_documents(backend, dataset_id, lambda: 75, error=GatewayLifecycleError)
+    if not sealed.keys() <= documents.keys():
+        raise GatewayLifecycleError('Cognee checkpoint missing a sealed source')
+    store = root.resolve() / 'cognee-data'
     captured = []
-    for ident in dataset_ids(backend, dataset_id, lambda: 75, error=GatewayLifecycleError):
-        raw = backend.read_raw_data(dataset_id=dataset_id, data_id=ident, timeout=75).encode()
+    for ident, row in documents.items():
+        raw = stored_bytes(backend, dataset_id, row, store, 75)
         if ident in sealed:
             if hashlib.sha256(raw).hexdigest() != sealed[ident]:
                 raise GatewayLifecycleError('Cognee observation write changed a sealed source document')
-            remaining.remove(ident)
         elif raw.startswith(header):
             if transcript is None:
                 transcript = CaptureHistory(history)
             if next(transcript.windows(raw[len(header):], suffix=True), None) is not None:
                 captured.append(ident)
-    if remaining or len(captured) > 1:
-        raise GatewayLifecycleError('Cognee checkpoint missing a sealed source or promotion is ambiguous')
+    if len(captured) > 1:
+        raise GatewayLifecycleError('Cognee checkpoint promotion is ambiguous')
     return captured
 
 
@@ -90,7 +92,7 @@ def verify_turn(observation, turn, drain):
                       if dispatch['prompt_sha256'] == prompt_sha256]
         if len(dispatches) != 1 and not history[-1].get('qa_id'):
             raise GatewayLifecycleError('Ambiguous Cognee dispatch for this prompt')
-        captured = verified_promotions(backend, dataset_id, observation['source_documents'], native_session, history)
+        captured = verified_promotions(backend, dataset_id, observation['source_documents'], native_session, history, root)
         if captured:
             return {'native_promoted_documents': captured, 'source_readback': 'unchanged'}
         if wants_improve is not False or not session.get('native_session'):

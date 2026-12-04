@@ -6,15 +6,27 @@ import sys
 from contextlib import closing
 from itertools import chain
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from uuid import UUID
+
+
+def original_path(store, location):
+    uri = urlparse(location)
+    path = Path(unquote(uri.path) if uri.scheme == 'file' else location)
+    if uri.scheme not in ('', 'file') or uri.netloc or not path.is_absolute():
+        raise ValueError('Cognee original lacks a local absolute file location')
+    path = path.resolve()
+    if not path.is_relative_to(store) or not path.is_file():
+        raise ValueError('Cognee document original lies outside the run-owned store or is missing')
+    return path
 
 
 def originals(root):
     """Yield the native ID, metadata and private original path without loading every body."""
-    store = (root / 'cognee-data').resolve()
+    root = root.resolve()
+    store = root / 'cognee-data'
     db = (root / 'cognee-system/databases/cognee_db').resolve()
-    if not store.is_relative_to(root.resolve()) or not db.is_relative_to(root.resolve()):
+    if not store.resolve().is_relative_to(root) or not db.is_relative_to(root):
         raise ValueError('Cognee store lies outside its run')
     with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as connection:
         rows = connection.execute('SELECT id,external_metadata,raw_data_location FROM data').fetchall()
@@ -24,10 +36,7 @@ def originals(root):
         if ident in seen:
             raise ValueError('Cognee native duplicate document identity')
         seen.add(ident)
-        path = Path(urlparse(location).path).resolve()
-        if not path.is_relative_to(store) or not path.is_file():
-            raise ValueError('Cognee document original lies outside the run-owned store')
-        yield ident, json.loads(metadata) if metadata else {}, path
+        yield ident, json.loads(metadata) if metadata else {}, original_path(store, location)
 
 
 def qa_entry(prompt, answer):

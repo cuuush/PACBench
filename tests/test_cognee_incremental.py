@@ -53,6 +53,75 @@ def test_changed_old_source_refuses_new_submission():
     assert b.writes==0
 
 
+def test_local_dataset_originals_are_fresh_and_new_upload_is_read_through_api(tmp_path):
+    from unittest.mock import Mock
+
+    backend = Backend()
+    store = tmp_path / 'cognee-data'
+    store.mkdir()
+    original = store / 'earlier café.txt'
+    original.write_bytes(b'original')
+    new = store / 'next.txt'
+    new.write_bytes(b'next day raw thread')
+    paths = {'old':original, 'new':new}
+    backend.list_dataset_data = lambda **kw: [dict(id=ident, datasetId='dataset', rawDataLocation=paths[ident].as_uri())
+                                              for ident in backend.docs]
+    backend.read_raw_data = Mock(side_effect=backend.read_raw_data)
+    result = qualify(backend, lambda **kw: status(True), root=tmp_path)
+    assert result['stored_source_verified'] and [c.kwargs['data_id'] for c in backend.read_raw_data.call_args_list] == ['new']
+    del backend.docs['new']
+    original.write_bytes(b'modified')
+    with pytest.raises(QualificationError, match='source changed'):
+        qualify(backend, lambda **kw: status(True), root=tmp_path)
+    assert backend.writes == 1
+
+
+def test_dataset_readback_stays_in_its_live_dataset_and_local_store(tmp_path):
+    from unittest.mock import Mock
+    from provider_adapters.cognee_local import dataset_documents, stored_bytes
+
+    store = tmp_path / 'cognee-data'
+    store.mkdir()
+    outside = tmp_path / 'other.txt'
+    outside.write_bytes(b'not this store')
+    link = store / 'original'
+    link.symlink_to(outside)
+    row = {'id':'one', 'datasetId':'other', 'rawDataLocation':link.as_uri()}
+    backend = Mock()
+    backend.list_dataset_data.return_value = [row]
+    with pytest.raises(QualificationError, match='another dataset'):
+        dataset_documents(backend, 'ours', lambda: 1)
+    row['datasetId'] = 'ours'
+    with pytest.raises(ValueError, match='outside the run-owned store'):
+        stored_bytes(backend, 'ours', row, store, 1)
+    link.unlink()
+    with pytest.raises(ValueError, match='missing'):
+        stored_bytes(backend, 'ours', row, store, 1)
+    link.write_bytes(b'\xff')
+    with pytest.raises(UnicodeDecodeError):
+        stored_bytes(backend, 'ours', row, store, 1)
+    backend.read_raw_data.assert_not_called()
+    backend.read_raw_data.return_value = 'native plaintext'
+    for raw in (b'COGNEEENC\x01sealed', b'"JSON literal"'):
+        link.write_bytes(raw)
+        assert stored_bytes(backend, 'ours', row, store, 1) == b'native plaintext'
+    assert backend.read_raw_data.call_count == 2
+
+
+def test_dataset_listing_checks_identity_across_page_boundaries():
+    from unittest.mock import Mock
+    from provider_adapters.cognee_local import dataset_documents
+
+    backend = Mock()
+    rows = [{'id':str(i)} for i in range(1002)]
+    backend.list_dataset_data.side_effect = lambda limit, offset, **_: rows[offset:offset+limit]
+    assert len(dataset_documents(backend, 'ours', lambda: 1)) == len(rows)
+    assert [call.kwargs['offset'] for call in backend.list_dataset_data.call_args_list] == [0, 1000]
+    rows[-1] = rows[0]
+    with pytest.raises(QualificationError, match='Duplicate'):
+        dataset_documents(backend, 'ours', lambda: 1)
+
+
 def test_native_capture_requires_explicit_attribution_and_complete_identity():
     b=Backend();b.docs['capture']='earlier observed native answer'
     with pytest.raises(QualificationError,match='Dataset differs'):qualify(b,lambda **kw:status(True))

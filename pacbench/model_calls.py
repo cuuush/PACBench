@@ -104,6 +104,7 @@ class ModelClient:
                  json_mode: bool = False,
                  streaming: bool | None = None,
                  timeout_s: int = MODEL_TIMEOUT_S,
+                 max_tokens: int | None = None,
                  max_attempts: int = 2,
                  url: str = "http://127.0.0.1:8099/p/pacbench-authoring/v1/chat/completions"):
         self.key = key
@@ -116,6 +117,9 @@ class ModelClient:
         self.reasoning_effort = reasoning_effort
         self.json_mode = json_mode
         self.streaming = streaming
+        if max_tokens is not None and (type(max_tokens) is not int or max_tokens < 1):
+            raise ValueError("Chat output token limit must be a positive integer")
+        self.max_tokens = max_tokens
         if type(timeout_s) is not int or not 0<timeout_s<=900:raise ValueError('Invalid model wall deadline')
         self.timeout_s=timeout_s
         if type(max_attempts) is not int or max_attempts not in (1,2):raise ValueError('Invalid model attempt limit')
@@ -132,6 +136,8 @@ class ModelClient:
             request_body["reasoning_effort"] = self.reasoning_effort
         if self.json_mode:
             request_body["response_format"] = {"type": "json_object"}
+        if self.max_tokens is not None:
+            request_body["max_tokens"] = self.max_tokens
         if self.streaming:
             request_body.update(stream=True,stream_options={'include_usage':True})
         return self._request(request_body, protocol="chat")

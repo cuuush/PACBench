@@ -1,21 +1,25 @@
 # Assistant conversations
 
-Put conversations under the weekday where they happen. Each has an `id`, a human-readable `time` and ordered `turns`. Every turn has an `id`, the public `prompt`, and either an English `expect` description or, for recall, a `facts` list of inline English statements. Do not combine `expect` and `facts`; no fact IDs or catalog are needed.
+Put conversations under the weekday where they happen. Each has an `id`, a human-readable `time` and ordered `turns`. For a recall turn, write the public `prompt` and the shortest natural full-credit answer in `expect`. List the details the question asks for in `facts`. Older specs can use either field alone.
 
 ```json
 {
   "id": "morning",
   "time": "9 am",
   "turns": [
-    {"id": "plans", "prompt": "What's the deal with pizza tomorrow?",
-     "expect": "Two Friday outings: Maya and Leo at noon at Mario's on Pine Street, and Devon at 6 pm at Luigi's on 5th Street."},
-    {"id": "devon", "prompt": "What time am I meeting Devon?",
-     "expect": "6 pm Friday."},
-    {"id": "maya", "prompt": "And Maya?",
-     "expect": "Noon Friday."}
+    {"id": "plans", "prompt": "What pizza plans do I have tomorrow?",
+     "expect": "Lunch with Maya and Leo, then dinner with Devon.",
+     "facts": ["Identifies the lunch outing.", "Identifies the evening outing."]},
+    {"id": "lunch-street", "prompt": "What street is the lunch place on?",
+     "expect": "Pine Street.", "facts": ["The lunch place is on Pine Street."],
+     "examples": [{"answer": "On Pine.", "grades": ["yes"]},
+                  {"answer": "Oak Street.", "grades": ["wrong"]},
+                  {"answer": "Mario's. I forget the street.", "grades": ["missing"]}]}
   ]
 }
 ```
+
+Run `python -m pacbench calibrate specs/pizza_week.json` to inspect every example and expected label offline. Add `--budget-usd AMOUNT` to run the same examples through the inexpensive OpenRouter judge with reasoning off. Each question's `expect` answer should get full credit. Additional `examples` can test paraphrases, partial answers and incorrect answers. The grader sees the question, the answer under test and the facts. The answer key stays local. Inspect any mismatch before freezing the benchmark. The original reviewed week remains available as `run pizza-week`.
 
 Turns in the same conversation resume one actual Hermes session. A different conversation ID starts fresh while preserving the provider's memory. Reuse an ID on a later day to resume it. Each turn can override `time`; otherwise turns are two minutes apart. Planned story turns are distinct from omission-recovery follow-ups.
 

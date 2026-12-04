@@ -409,3 +409,70 @@ def test_pizza_fact_checklist_covers_each_frozen_criterion_once_in_order():
     for question, rules in sheet['questions'].items():
         claims = files[f'evaluations/{question}/contract.json']['claims']
         assert list(rules['facts']) == [c['id'] for c in claims]
+
+
+def test_answer_first_calibration_runs_the_public_command_and_keeps_the_key_local(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from pacbench.__main__ import main
+    from pacbench.judging import calibration
+    from pacbench.model_calls import ModelOutput
+
+    path = tmp_path / 'spec.json'
+    path.write_text(json.dumps({'question_at': '2026-10-05T12:00:00-04:00', 'checks': [
+        {'id': 'street', 'prompt': 'What street is it on?', 'expect': 'Pine Street.',
+         'facts': ['The restaurant is on Pine Street.'],
+         'examples': [{'answer': "I don't know.", 'grades': ['missing']},
+                      {'answer': 'Oak St.', 'grades': ['wrong']}]}
+    ]}))
+    output = tmp_path / 'calibration'
+    received = []
+    def client(**options):
+        assert options['reasoning_effort'] == 'none' and options['max_tokens'] == 2048
+        def respond(prompt):
+            data = json.loads(prompt.split('\n', 1)[1])
+            assert set(data) == {'question', 'asked_on', 'answer', 'facts'}
+            received.append(data['answer'])
+            text, finish = [('{"grades":["yes"]}', 'stop'), ('{"grades":["yes"]}', 'stop'),
+                            ('{"grades":["wrong"]}', 'length')][len(received) - 1]
+            receipt = options['record_dir'] / f'{len(received)}.json'
+            receipt.parent.mkdir(exist_ok=True)
+            receipt.write_text(json.dumps({'response': {'choices': [{'finish_reason': finish}]}}))
+            return ModelOutput(text, 'example', {}, str(receipt))
+        return respond
+    monkeypatch.setattr(calibration, 'cli_inference_route', lambda *args: nullcontext())
+    monkeypatch.setattr(calibration, 'client_settings', lambda project: ('http://offline', 'unused'))
+    monkeypatch.setattr(calibration, 'ModelClient', client)
+    assert main(['calibrate', str(path), '--budget-usd', '1', '--output', str(output)]) == 1
+    rows = json.loads((output / 'summary.json').read_bytes())['results']
+    assert received == ['Pine Street.', "I don't know.", 'Oak St.']
+    assert [r['matched'] for r in rows] == [True, False, False]
+    assert rows[2]['actual'] is None and all((output / r['receipt']).exists() for r in rows)
+
+
+def test_calibration_rejects_incomplete_answer_keys_before_model_access():
+    from pacbench.judging.calibration import examples
+    spec = {'question_at': '2026-10-05T12:00:00-04:00', 'checks': [{
+        'id': 'dinner', 'prompt': 'When and where?', 'expect': 'Noon at Birch.',
+        'facts': ['Noon.', 'Birch.'], 'examples': [{'answer': 'At Birch.', 'grades': ['yes']}]}]}
+    with pytest.raises(ValueError, match='one yes, wrong or missing per fact'):
+        examples(spec)
+
+
+def test_calibration_records_unanswered_examples_when_the_route_stops(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from pacbench.__main__ import main
+    from pacbench.judging import calibration
+
+    path = tmp_path / 'spec.json'
+    path.write_text(json.dumps({'question_at': '2026-10-05T12:00:00-04:00', 'checks': [
+        {'id': 'street', 'prompt': 'What street?', 'expect': 'Pine.', 'facts': ['Pine Street.']}]}))
+    def rate_limited(prompt):
+        raise RuntimeError('HTTP 429')
+    output = tmp_path / 'run'
+    monkeypatch.setattr(calibration, 'cli_inference_route', lambda *args: nullcontext())
+    monkeypatch.setattr(calibration, 'client_settings', lambda project: ('http://offline', 'unused'))
+    monkeypatch.setattr(calibration, 'ModelClient', lambda **kwargs: rate_limited)
+    assert main(['calibrate', str(path), '--output', str(output), '--budget-usd', '1']) == 1
+    report = json.loads((output / 'summary.json').read_bytes())
+    assert report['state'] == 'interrupted' and report['error'] == 'HTTP 429' and report['results'] == []
+    assert len(json.loads((output / 'examples.json').read_bytes())['cases']) == 1

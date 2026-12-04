@@ -35,7 +35,7 @@ def test_bike_pickup_correction_is_followed_by_independent_session_checks(tmp_pa
 def test_one_week_resolves_facts_sessions_and_prefix_truth(tmp_path):
     spec=json.loads(Path('specs/pizza_week.json').read_text())
     scenes,_,resolved=resolve_spec(spec,tmp_path,week_start="2026-09-07")
-    assert len(scenes)==19 and len(resolved['checks'])==17
+    assert len(scenes)==19 and len(resolved['checks'])==18
     scene_by_id={s.id:s for s in scenes}
     check_by_id={c['id']:c for c in resolved['checks']}
     assert scene_by_id['leo-joins'].participants==('Me','Maya','Leo')
@@ -51,7 +51,8 @@ def test_one_week_resolves_facts_sessions_and_prefix_truth(tmp_path):
     rows[0]['collected_at']='2026-09-09T18:00:00-04:00'
     rows[1]['collected_at']=rows[1]['written_at']
     evidence=contract_evidence(rows,resolved['checks'],check_by_id['maya-change-history'])
-    assert {r['source_id'] for r in evidence}=={'old','assistant-user:pizza-final-details','assistant-user:maya-change-history'}
+    assert {r['source_id'] for r in evidence}=={'old','assistant-user:pizza-final-details',
+                                                'assistant-user:pizza-lunch-street','assistant-user:maya-change-history'}
     assert 'assistant-user:leo-cover' not in {r['source_id'] for r in evidence}
     bad=json.loads(json.dumps(spec));bad['days']['wednesday']['scenes'][0]['channel']='missing'
     with pytest.raises(ValueError,match='Unknown channel'):normalize_week(bad,'2026-09-07')

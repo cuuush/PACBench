@@ -144,6 +144,7 @@ COMMANDS = {
     ('specs',): ('corpus.prepare', 'specs_main', 'inspect authored workflow specs'),
     ('workflow',): ('workflows.conformance', 'workflow_main', 'plan or exercise a recording workflow'),
     ('controls',): ('judging.paired', 'controls_main', 'render or score saved blind controls'),
+    ('calibrate',): ('judging.calibration', 'main', 'check a judge against example answers in an author spec'),
     ('costs',): ('usage', 'phase_cost_main', 'summarize costs from retained receipts'),
     ('audit', 'r2'): ('corpus.r2', 'audit_r2_main', 'verify the frozen Week r2 schedule and authored scope'),
     ('audit', 'day'): ('judging.overlays', 'day_review_main', 'inspect an archived Day preparation offline'),

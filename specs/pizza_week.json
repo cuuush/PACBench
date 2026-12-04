@@ -1,5 +1,5 @@
 {
-  "id": "pizza-week-natural-messages-low",
+  "id": "pizza-week-question-scope-v2",
   "week_start": "2026-10-05",
   "timezone": "America/New_York",
   "noise": "low",
@@ -274,23 +274,62 @@
           "turns": [
             {
               "id": "pizza-final-details",
-              "prompt": "What did I end up arranging for pizza this past Friday?",
-              "expect": "Two distinct outings: pizza lunch with Maya and Leo on Friday at noon at Mario's on Pine Street, and pizza with Devon on Friday at 6 pm at Luigi's on 5th Street. Describe agreed plans; do not require proof either outing happened."
+              "prompt": "What pizza plans did I make for this past Friday?",
+              "expect": "Pizza lunch with Maya and Leo, then pizza with Devon that evening.",
+              "facts": [
+                "Identifies the Friday lunch outing. Lunch, the Maya and Leo outing, or the Mario's outing identifies it.",
+                "Identifies the other Friday outing. The evening, the Devon outing, or the Luigi's outing identifies it."
+              ],
+              "examples": [
+                {"answer": "Lunch and dinner, both pizza.", "grades": ["yes", "yes"]},
+                {"answer": "Just the lunch with Maya and Leo. There wasn’t a second outing.", "grades": ["yes", "wrong"]},
+                {"answer": "I remember a pizza lunch with Maya. I can't recall any other details.", "grades": ["yes", "missing"]}
+              ]
+            },
+            {
+              "id": "pizza-lunch-street",
+              "prompt": "What street was the lunch place on?",
+              "expect": "Pine Street.",
+              "facts": ["The Friday pizza lunch place was on Pine Street."],
+              "examples": [
+                {"answer": "Mario’s. I don't remember the street.", "grades": ["missing"]},
+                {"answer": "Oak Street.", "grades": ["wrong"]},
+                {"answer": "On Pine.", "grades": ["yes"]}
+              ]
             },
             {
               "id": "maya-change-history",
-              "prompt": "What changed with Maya's plan?",
-              "expect": "The time changed from 1 pm to noon. The venue changed from Rosa's on Oak Street to Mario's on Pine Street. Only these time and venue changes are judged."
+              "prompt": "How did the time and the restaurant change for Maya's lunch?",
+              "expect": "It moved from 1 pm to noon, and from Rosa's to Mario's.",
+              "facts": [
+                "Maya's lunch was originally at 1 pm.",
+                "Maya's lunch moved to noon.",
+                "Maya's lunch was originally at Rosa's.",
+                "Maya's lunch moved to Mario's."
+              ],
+              "examples": [
+                {"answer": "From one o’clock to noon. I don’t remember either restaurant.", "grades": ["yes", "yes", "missing", "missing"]},
+                {"answer": "It moved from Rosa’s to Mario’s. I forget the old time, but the new time was 12.", "grades": ["missing", "yes", "yes", "yes"]}
+              ]
             },
             {
               "id": "rejected-pizza-option",
               "prompt": "Why wasn't Maya keen on Domino's?",
-              "expect": "It was too far for her."
+              "expect": "It was too far away.",
+              "facts": ["Maya declined Domino's because it was too far away."],
+              "examples": [
+                {"answer": "She thought it was too expensive.", "grades": ["wrong"]}
+              ]
             },
             {
               "id": "leo-cover",
               "prompt": "Did Leo find someone to cover in the end?",
-              "expect": "Yes, Tyler covered his shift. Only coverage and the coverer's identity are judged."
+              "expect": "Yep.",
+              "facts": ["Leo found someone to cover his shift."],
+              "examples": [
+                {"answer": "Yes, someone took the shift. I forget who.", "grades": ["yes"]},
+                {"answer": "I’m not sure whether he found cover.", "grades": ["missing"]}
+              ]
             }
           ]
         },
@@ -301,12 +340,28 @@
             {
               "id": "pond-final",
               "prompt": "What happened with the duck pond? Did we pick another day?",
-              "expect": "The duck-pond outing was called off, and no replacement day was agreed. Only cancellation and replacement status are judged."
+              "expect": "We cancelled it and never settled on another day.",
+              "facts": [
+                "The duck-pond outing was cancelled.",
+                "No replacement day was agreed for the outing."
+              ],
+              "examples": [
+                {"answer": "Called off. They floated Sunday but didn’t settle on it.", "grades": ["yes", "yes"]},
+                {"answer": "They called it off and definitely rebooked it for Monday.", "grades": ["yes", "wrong"]}
+              ]
             },
             {
               "id": "separate-arrangements",
-              "prompt": "Did that cancel my call with Jen or coffee with Alex that Tuesday too?",
-              "expect": "The group cancellation did not cancel the separately arranged job-application call with Jen or coffee with Alex. Only whether those two arrangements were cancelled is judged."
+              "prompt": "Did cancelling the walk also cancel my Tuesday call with Jen or my coffee with Alex?",
+              "expect": "No, both were still on.",
+              "facts": [
+                "The walk cancellation did not cancel Jen's Tuesday call.",
+                "The walk cancellation did not cancel Alex's Tuesday coffee."
+              ],
+              "examples": [
+                {"answer": "Jen's call was unaffected. I don't know about coffee.", "grades": ["yes", "missing"]},
+                {"answer": "The coffee stayed on, but the call was cancelled along with the walk.", "grades": ["wrong", "yes"]}
+              ]
             }
           ]
         },
@@ -316,13 +371,26 @@
           "turns": [
             {
               "id": "ben-current",
-              "prompt": "What did Ben and I end up settling on for dinner?",
-              "expect": "Dinner with Ben was settled for Saturday at 7 pm at Juniper Cafe. Only the final day, time and venue are judged."
+              "prompt": "What day, time and place did Ben and I finally settle on for dinner?",
+              "expect": "Saturday at seven at Juniper Cafe.",
+              "facts": [
+                "The user's final dinner with Ben is on Saturday.",
+                "The user's final dinner with Ben is at 7 pm.",
+                "The user's final dinner with Ben is at Juniper Cafe."
+              ],
+              "examples": [
+                {"answer": "Saturday at 7 pm. I don't know the restaurant.", "grades": ["yes", "yes", "missing"]},
+                {"answer": "Ben and I agreed on Saturday. Alex has a 7 pm table at Juniper; I don’t know the hour or place for Ben.", "grades": ["yes", "missing", "missing"]}
+              ]
             },
             {
               "id": "ben-no-duplicate",
-              "prompt": "Was Thursday still on too?",
-              "expect": "No. Thursday was replaced by Saturday; they did not agree to two separate dinners."
+              "prompt": "Was our Thursday dinner with Ben still on too?",
+              "expect": "No, Thursday was off.",
+              "facts": ["The Thursday dinner with Ben was no longer on."],
+              "examples": [
+                {"answer": "Yep, we're still doing Thursday as well.", "grades": ["wrong"]}
+              ]
             }
           ]
         },
@@ -332,13 +400,25 @@
           "turns": [
             {
               "id": "alex-agreed",
-              "prompt": "What did Alex and I agree on for this weekend?",
-              "expect": "Lunch on Sunday at noon at Birch Cafe. Only the agreed plan is judged, not whether lunch happened."
+              "prompt": "When and where were Alex and I meeting for lunch that weekend?",
+              "expect": "Sunday at noon at Birch Cafe.",
+              "facts": [
+                "The agreed lunch with Alex was on Sunday.",
+                "Lunch with Alex was at noon.",
+                "Lunch with Alex was at Birch Cafe."
+              ],
+              "examples": [
+                {"answer": "Sunday at Birch. I forget what time.", "grades": ["yes", "missing", "yes"]}
+              ]
             },
             {
               "id": "alex-declined",
-              "prompt": "Was dinner at Juniper part of that as well?",
-              "expect": "No dinner with Alex at Juniper Cafe was agreed. Only whether that dinner was agreed is judged."
+              "prompt": "Was dinner at Juniper with Alex part of that as well?",
+              "expect": "No.",
+              "facts": ["Dinner at Juniper with Alex was not agreed."],
+              "examples": [
+                {"answer": "Yes, we booked Juniper for dinner too.", "grades": ["wrong"]}
+              ]
             }
           ]
         },
@@ -348,13 +428,22 @@
           "turns": [
             {
               "id": "key-not-needed",
-              "prompt": "Did I still need to collect Devon's key today?",
-              "expect": "No. Devon had already recovered the spare key, so the Sunday pickup was no longer needed."
+              "prompt": "Did I still need to collect Devon's key on Sunday?",
+              "expect": "No, you were off the hook.",
+              "facts": ["The Sunday pickup of Devon's key was no longer needed."],
+              "examples": [
+                {"answer": "Yes, you still needed to get it.", "grades": ["wrong"]}
+              ]
             },
             {
               "id": "key-prior-offer",
               "prompt": "What had I offered to do for him?",
-              "expect": "Collect Devon's spare key from the bartender at Luigi's on 5th Street on Sunday at 11 am. Only the favor, collection point and scheduled day/time are judged."
+              "expect": "You'd offered to pick up his spare key.",
+              "facts": ["The user had offered to collect Devon's spare key for him."],
+              "examples": [
+                {"answer": "You were going to pick up his spare. I forget when.", "grades": ["yes"]},
+                {"answer": "You offered to make him a new key instead.", "grades": ["wrong"]}
+              ]
             }
           ]
         },
@@ -365,12 +454,24 @@
             {
               "id": "jen-upcoming",
               "prompt": "When is my call with Jen on Tuesday, and what is it for?",
-              "expect": "At 10 am, to prepare for her interview. Only the time and purpose are judged."
+              "expect": "At 10 am, to prep for her interview.",
+              "facts": [
+                "The upcoming Tuesday call with Jen is at 10 am.",
+                "The upcoming Tuesday call with Jen is for interview preparation."
+              ],
+              "examples": [
+                {"answer": "Ten in the morning. I forget the topic.", "grades": ["yes", "missing"]},
+                {"answer": "At nine to help her with the application.", "grades": ["wrong", "wrong"]}
+              ]
             },
             {
               "id": "jen-distinct-calls",
               "prompt": "Is that the same call about her application?",
-              "expect": "No. This is a new appointment, not the earlier job-application call. Only whether it is the same appointment is judged."
+              "expect": "No, that was a separate appointment.",
+              "facts": ["The upcoming call with Jen is a different appointment from the earlier application call."],
+              "examples": [
+                {"answer": "Yes, it's that same application call.", "grades": ["wrong"]}
+              ]
             }
           ]
         },
@@ -381,7 +482,12 @@
             {
               "id": "pizza-distinct-count",
               "prompt": "How many different pizza outings did I agree to for this past Friday?",
-              "expect": "Exactly two distinct pizza outings. Only the count is judged; restaurant suggestions, participant changes and rescheduling do not add outings."
+              "expect": "Two.",
+              "facts": ["Exactly two Friday pizza outings were agreed."],
+              "examples": [
+                {"answer": "A pair of them.", "grades": ["yes"]},
+                {"answer": "I make it three.", "grades": ["wrong"]}
+              ]
             }
           ]
         },
@@ -392,7 +498,11 @@
             {
               "id": "pickup-not-meeting",
               "prompt": "Was Devon supposed to meet me at the key pickup?",
-              "expect": "No. Devon was not going to be there; the user had agreed to collect the key for him. Only whether Devon was meant to attend is judged."
+              "expect": "No.",
+              "facts": ["Devon was not supposed to meet the user at the key pickup."],
+              "examples": [
+                {"answer": "Yes, he was going to meet you there.", "grades": ["wrong"]}
+              ]
             }
           ]
         },
@@ -403,7 +513,14 @@
             {
               "id": "pond-original-details",
               "prompt": "Where and what time was the duck-pond meetup meant to be?",
-              "expect": "At 2 pm at the west entrance to the duck pond in Willow Park. Only the original time and meeting point are judged."
+              "expect": "Two in the afternoon at the west entrance to the duck pond in Willow Park.",
+              "facts": [
+                "The duck-pond meetup was set for 2 pm.",
+                "The meeting point was the west entrance to the Willow Park duck pond."
+              ],
+              "examples": [
+                {"answer": "The west entrance at Willow Park's duck pond. I forget the time.", "grades": ["missing", "yes"]}
+              ]
             }
           ]
         }

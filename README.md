@@ -50,6 +50,9 @@ each outcome. The finished evaluation contains the full ordered results.
 
 Write one JSON spec describing the persona, scenes and questions. Generate
 the corpus once, then reuse the frozen directory for each comparison.
+To check question scope first, run `python3 -m pacbench calibrate specs/pizza_week.json`.
+It lists the author’s example answers and expected grades. Add `--budget-usd AMOUNT`
+to grade those examples with reasoning off before starting any provider.
 Generation and evaluation each take their own spending limit.
 [Spec format and examples](docs/authoring-options.md)
 

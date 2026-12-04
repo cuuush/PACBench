@@ -96,7 +96,7 @@ def test_generate_and_run_one_new_author_spec(tmp_path, monkeypatch, capsys):
     assert plan['corpus_hash'] == manifest['corpus_hash']
     assert plan['state'] == 'planned' and plan['selected_providers'] == list(ACTIVE_PROVIDERS)
     assert (plan['message_count'], plan['ingestion_days'], plan['planned_questions'], plan['planned_criteria']) == (1, 1, 1, 1)
-    saved_contract = manifest['files']['contract.json']
+    saved_contract = read(portable / 'contract.json')
     assert plan['questions'][0]['facts'] == saved_contract['claims']
     assert plan['questions'][0]['question'] == saved_contract['question']
     from pacbench.workflows.spec import compile_prepared

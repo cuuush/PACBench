@@ -1,6 +1,7 @@
 """Freeze one authored corpus and run it through native memory providers."""
 import argparse
 import os
+import shutil
 import sys
 from functools import partial
 from importlib import import_module
@@ -23,15 +24,32 @@ def corpus_manifest(source):
     return manifest
 
 
+def native_init():
+    """Return an available Linux subreaper unless it already owns this CLI."""
+    if sys.platform == 'linux':
+        init = shutil.which('docker-init') or shutil.which('tini')
+        if init:
+            try:
+                if not os.path.samefile(init, f'/proc/{os.getppid()}/exe'):
+                    return init
+            except OSError:
+                pass
+    return None
+
+
 def use_installed_runtime(argv, parser):
     runtime = REPO / 'vendor/venv-hermes-isolated'
-    if Path(sys.prefix).resolve() == runtime.resolve():
-        return
     python = runtime / 'bin/python'
     if not os.access(python, os.X_OK):
         parser.error('Install the native provider runtime first with ./scripts/setup.')
+    command = [str(python), '-m', 'pacbench', *argv]
+    init = native_init()
+    if init:
+        command = [init, '-s', '--', *command]
+    elif Path(sys.prefix).resolve() == runtime.resolve():
+        return
     try:
-        os.execv(python, [str(python), '-m', 'pacbench', *argv])
+        os.execv(command[0], command)
     except OSError as exc:
         parser.error(f'Cannot start the installed native provider runtime: {exc.strerror}. Re-run ./scripts/setup.')
 

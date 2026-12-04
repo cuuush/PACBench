@@ -277,11 +277,26 @@ def test_public_live_command_selects_installed_runtime(tmp_path, monkeypatch, ca
     python.touch(mode=0o700)
     commands = []
     monkeypatch.setattr(os, 'execv', lambda executable, args: commands.append((executable, args)))
+    monkeypatch.setattr(cli, 'native_init', lambda: None)
     cli.use_installed_runtime(command, parser)
-    assert commands == [(python, [str(python), '-m', 'pacbench', *command])]
+    arguments = [str(python), '-m', 'pacbench', *command]
+    assert commands == [(str(python), arguments)]
     monkeypatch.setattr(sys, 'prefix', str(runtime))
     cli.use_installed_runtime(command, parser)
     assert len(commands) == 1
+    monkeypatch.setattr(cli, 'native_init', lambda: '/installed/tini')
+    cli.use_installed_runtime(command, parser)
+    assert commands[-1] == ('/installed/tini', ['/installed/tini', '-s', '--', *arguments])
+
+
+def test_native_init_does_not_relaunch_under_its_own_supervisor(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    found = tmp_path/'docker-init'
+    found.touch()
+    monkeypatch.setattr(shutil, 'which', lambda name: str(found) if name == 'docker-init' else None)
+    assert cli.native_init() == str(found)
+    monkeypatch.setattr(shutil, 'which', lambda _: f'/proc/{os.getppid()}/exe')
+    assert cli.native_init() is None
 
 
 @pytest.mark.parametrize('entry', [['generate']])

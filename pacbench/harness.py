@@ -149,6 +149,7 @@ def provision_home(home: Path, *, provider_plugin_src: Path | None,
                         "api_mode": "codex_responses"}
     config = {
         "model": model_config,
+        "updates": {"check": False},  # The benchmark already pins the Hermes revision.
         "kanban": {"dispatch_in_gateway": False, "notify_in_gateway": False},
         "memory": {"memory_enabled": False, "user_profile_enabled": False,
                    "provider": provider_name},

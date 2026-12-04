@@ -112,7 +112,8 @@ def prepare(provider: str, root: Path, source: Path, endpoint: str, model: str) 
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     path.write_text(json.dumps(cfg["plugin_config"], indent=2) + "\n")
     path.chmod(0o600)
-    (home / "config.yaml").write_text(json.dumps({"memory": {"provider": cfg["plugin_name"]}}, indent=2) + "\n")
+    hermes_config = {"memory": {"provider": cfg["plugin_name"]}, "updates": {"check": False}}
+    (home / "config.yaml").write_text(json.dumps(hermes_config, indent=2) + "\n")
     (home / "config.yaml").chmod(0o600)
     env = {**cfg["environment"], "HERMES_HOME": str(home)}
     report = {"provider": provider, "provider_revision": actual, "environment": env,

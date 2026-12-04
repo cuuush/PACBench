@@ -42,6 +42,7 @@ class LocalProviderSetupTests(unittest.TestCase):
             root = base / "run"
             with patch("subprocess.check_output", return_value=PINS["reme"][1] + "\n"):
                 result = prepare("reme", root, source, "http://127.0.0.1:11434/v1", "local-model")
+                self.assertFalse(json.loads((root / "hermes-home/config.yaml").read_text())["updates"]["check"])
                 self.assertEqual((root / "hermes-home/plugins/reme").resolve(), plugin)
                 self.assertEqual((root / "hermes-home/reme/config.json").stat().st_mode & 0o777, 0o600)
                 self.assertFalse(result["ingestion_verified"])

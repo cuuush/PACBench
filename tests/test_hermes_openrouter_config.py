@@ -17,6 +17,7 @@ def test_openrouter_exact_endpoint_and_model(tmp_path):
     assert config['model'] == {'default': MODEL, 'provider': 'openrouter',
                                'base_url': 'http://127.0.0.1:9999/p/unit/v1'}
     assert config['provider_routing'] == {'only': ['deepinfra/fp8/flex']}
+    assert config['updates']['check'] is False
     assert record['auth_copied'] is False
     assert not (home / 'auth.json').exists()
 

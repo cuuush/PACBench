@@ -109,6 +109,7 @@ def native_home(tmp_path,model_endpoint):
     (home/'reme').mkdir()
     (home/'reme/config.json').write_text(json.dumps({'mode':'http','endpoint':model_endpoint}))
     cfg={'model':{'provider':'custom','default':'offline-model','base_url':model_endpoint+'/v1','api_mode':'chat_completions'},
+        'updates':{'check':False},
         'memory':{'provider':'reme','memory_enabled':False,'user_profile_enabled':False},
         'agent':{'max_turns':2,'disabled_toolsets':['terminal','file','web','browser','session_search','delegation','code_execution','skills','todo','clarify']}}
     (home/'config.yaml').write_text(json.dumps(cfg))

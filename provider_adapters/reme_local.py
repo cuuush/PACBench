@@ -109,7 +109,7 @@ def start(root, env, model, base, key):
         "provider_revision": revision, "endpoint": endpoint, "pid": process.pid, "model": model,
         "health": health, "memory_backend": "run-owned local files and default BM25",
         "native_resource_watcher": True, "native_defaults": True,
-        "resource_observer": "reme-native-resource-observer-v1; read-only callback; no manual job invocation",
+        "resource_observer": "reme-native-resource-observer-v1; read-only observation after native auto_resource; no manual job invocation",
         "provider_clock": "real wall clock; historical raw documents retain scenario dates in resource paths and source text",
         "plugin_source_sha256": hashlib.sha256((plugin / "__init__.py").read_bytes()).hexdigest()})
     save(root / "reme-resource-config.json", {"workspace": str(workspace), "receipts": str(receipts),

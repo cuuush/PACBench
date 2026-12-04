@@ -26,3 +26,15 @@ def test_observer_ignores_other_jobs(tmp_path):
     record_resource_result(tmp_path / "receipts", job_name="auto_memory",
         response=None, kwargs={}, metadata={})
     assert not (tmp_path / "receipts").exists()
+
+def test_unmodified_terminal_response_is_recorded_without_waiting_for_an_index(tmp_path):
+    import asyncio
+    from provider_adapters.reme_service import observe_result
+    path = 'resource/2026-10-10/original.txt'
+    metadata = {'modified': False, 'results': [{'success': True, 'path': path, 'metadata': {'action': 'skipped'}}]}
+    native = {'success': True, 'metadata': metadata}
+    response = SimpleNamespace(success=True, metadata=metadata, model_dump=lambda **_: native)
+    result = asyncio.run(observe_result(tmp_path, response, [{'path': path, 'change': 'added'}], store=None))
+    assert result is response
+    saved = json.loads(next(tmp_path.glob('*.json')).read_bytes())
+    assert saved['response'] == native and saved['hook_metadata']['index_observation_complete'] is False

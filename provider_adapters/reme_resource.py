@@ -82,11 +82,12 @@ def new_receipts(receipts, relative, submit, timeout, *, notify):
 def verify_receipt(workspace, path, submitted, day, text):
     relative = submitted['resource_path']
     receipt = json.loads(path.read_bytes())
-    matches = [item for item in receipt.get("response", {}).get("metadata", {}).get("results", [])
+    response = receipt.get("response") or {}
+    matches = [item for item in (response.get("metadata") or {}).get("results") or []
                if item.get("path") == relative]
     result = {**submitted, "native_result": receipt, "native_result_file": path.name}
     if not matches:
-        changed = {c.get("path") or c.get("file_path") for c in receipt.get("changes", [])}
+        changed = {c.get("path") or c.get("file_path") for c in receipt.get("changes") or [] if isinstance(c, dict)}
         if relative in changed or str((workspace / relative).resolve()) in changed:
             return {**result, "readiness": "Native resource job returned without a result for the submitted file"}
         return None
@@ -94,7 +95,7 @@ def verify_receipt(workspace, path, submitted, day, text):
         raise ValueError("Duplicate native resource result")
     item = matches[0]
     metadata = item.get("metadata") or {}
-    if item.get("success") is not True or receipt.get("response", {}).get("success") is not True:
+    if item.get("success") is not True or response.get("success") is not True:
         result["readiness"] = "Native resource extraction did not complete"
         return result
     if metadata.get("path"):

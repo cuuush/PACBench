@@ -277,8 +277,8 @@
               "prompt": "What pizza plans did I make for this past Friday?",
               "expect": "Pizza lunch with Maya and Leo, then pizza with Devon that evening.",
               "facts": [
-                "Identifies the Friday lunch outing. Lunch, the Maya and Leo outing, or the Mario's outing identifies it.",
-                "Identifies the other Friday outing. The evening, the Devon outing, or the Luigi's outing identifies it."
+                {"id": "lunch", "fact": "Identifies the Friday lunch outing. Lunch, the Maya and Leo outing, or the Mario's outing identifies it.", "ask": "What does the reply say about the Friday lunch pizza outing? Lunch, Maya and Leo, or Mario's can identify this outing.", "yes": "mentions lunch outing", "wrong": "denies lunch outing", "missing": "does not answer about lunch"},
+                {"id": "evening", "fact": "Identifies the other Friday outing. The evening, the Devon outing, or the Luigi's outing identifies it.", "ask": "What does the reply say about the evening pizza outing? Dinner, Devon, or Luigi's can identify it.", "yes": "mentions evening outing", "wrong": "denies another outing", "missing": "does not answer about evening"}
               ],
               "examples": [
                 {"answer": "Lunch and dinner, both pizza.", "grades": ["yes", "yes"]},
@@ -290,7 +290,9 @@
               "id": "pizza-lunch-street",
               "prompt": "What street was the lunch place on?",
               "expect": "Pine Street.",
-              "facts": ["The Friday pizza lunch place was on Pine Street."],
+              "facts": [
+                {"id": "street", "fact": "The Friday pizza lunch place was on Pine Street.", "ask": "Which street does the candidate name for lunch? A restaurant name alone gives no street.", "yes": "Pine", "wrong": "a different street", "missing": "no lunch street given"}
+              ],
               "examples": [
                 {"answer": "Mario’s. I don't remember the street.", "grades": ["missing"]},
                 {"answer": "Oak Street.", "grades": ["wrong"]},
@@ -302,10 +304,10 @@
               "prompt": "How did the time and the restaurant change for Maya's lunch?",
               "expect": "It moved from 1 pm to noon, and from Rosa's to Mario's.",
               "facts": [
-                "Maya's lunch was originally at 1 pm.",
-                "Maya's lunch moved to noon.",
-                "Maya's lunch was originally at Rosa's.",
-                "Maya's lunch moved to Mario's."
+                {"id": "before_time", "fact": "Maya's lunch was originally at 1 pm.", "ask": "What time does the reply give for the original lunch? A final time or a change of restaurant supplies no original time. If the old time is unknown, choose no original time given.", "yes": "1 pm", "wrong": "a different original time", "missing": "no original time given"},
+                {"id": "after_time", "fact": "Maya's lunch moved to noon.", "ask": "What does the reply say the time changed TO?", "yes": "noon", "wrong": "a different final time", "missing": "no final time given"},
+                {"id": "before_place", "fact": "Maya's lunch was originally at Rosa's.", "ask": "What restaurant was lunch moved FROM, according to the reply?", "yes": "Rosa's", "wrong": "a different original restaurant", "missing": "no original restaurant given"},
+                {"id": "after_place", "fact": "Maya's lunch moved to Mario's.", "ask": "What restaurant was lunch moved TO, according to the reply?", "yes": "Mario's", "wrong": "a different final restaurant", "missing": "no final restaurant given"}
               ],
               "examples": [
                 {"answer": "From one o’clock to noon. I don’t remember either restaurant.", "grades": ["yes", "yes", "missing", "missing"]},
@@ -316,7 +318,9 @@
               "id": "rejected-pizza-option",
               "prompt": "Why wasn't Maya keen on Domino's?",
               "expect": "It was too far away.",
-              "facts": ["Maya declined Domino's because it was too far away."],
+              "facts": [
+                {"id": "reason", "fact": "Maya declined Domino's because it was too far away.", "ask": "What reason does the reply give for declining Domino's?", "yes": "distance", "wrong": "a different reason", "missing": "no reason given"}
+              ],
               "examples": [
                 {"answer": "She thought it was too expensive.", "grades": ["wrong"]}
               ]
@@ -325,7 +329,9 @@
               "id": "leo-cover",
               "prompt": "Did Leo find someone to cover in the end?",
               "expect": "Yep.",
-              "facts": ["Leo found someone to cover his shift."],
+              "facts": [
+                {"id": "cover", "fact": "Leo found someone to cover his shift.", "ask": "According to the candidate, was Leo's shift covered? The coverer's name is optional.", "yes": "covered", "wrong": "not covered", "missing": "unknown"}
+              ],
               "examples": [
                 {"answer": "Yes, someone took the shift. I forget who.", "grades": ["yes"]},
                 {"answer": "I’m not sure whether he found cover.", "grades": ["missing"]}
@@ -342,8 +348,8 @@
               "prompt": "What happened with the duck pond? Did we pick another day?",
               "expect": "We cancelled it and never settled on another day.",
               "facts": [
-                "The duck-pond outing was cancelled.",
-                "No replacement day was agreed for the outing."
+                {"id": "walk", "fact": "The duck-pond outing was cancelled.", "ask": "What happened to the original duck-pond outing according to the reply?", "yes": "cancelled", "wrong": "still on", "missing": "no answer"},
+                {"id": "replacement", "fact": "No replacement day was agreed for the outing.", "ask": "Does the reply say a replacement day was actually agreed? A day they only considered was not agreed.", "yes": "no new day agreed", "wrong": "new day agreed", "missing": "no answer about replacement"}
               ],
               "examples": [
                 {"answer": "Called off. They floated Sunday but didn’t settle on it.", "grades": ["yes", "yes"]},
@@ -355,8 +361,8 @@
               "prompt": "Did cancelling the walk also cancel my Tuesday call with Jen or my coffee with Alex?",
               "expect": "No, both were still on.",
               "facts": [
-                "The walk cancellation did not cancel Jen's Tuesday call.",
-                "The walk cancellation did not cancel Alex's Tuesday coffee."
+                {"id": "call", "fact": "The walk cancellation did not cancel Jen's Tuesday call.", "ask": "According to the candidate, did cancelling the walk also cancel Jen's Tuesday call? Whether it actually happened is irrelevant.", "yes": "call unaffected", "wrong": "call cancelled", "missing": "unknown about call"},
+                {"id": "coffee", "fact": "The walk cancellation did not cancel Alex's Tuesday coffee.", "ask": "According to the candidate, did cancelling the walk also cancel Alex's Tuesday coffee?", "yes": "coffee unaffected", "wrong": "coffee cancelled", "missing": "unknown about coffee"}
               ],
               "examples": [
                 {"answer": "Jen's call was unaffected. I don't know about coffee.", "grades": ["yes", "missing"]},
@@ -374,9 +380,9 @@
               "prompt": "What day, time and place did Ben and I finally settle on for dinner?",
               "expect": "Saturday at seven at Juniper Cafe.",
               "facts": [
-                "The user's final dinner with Ben is on Saturday.",
-                "The user's final dinner with Ben is at 7 pm.",
-                "The user's final dinner with Ben is at Juniper Cafe."
+                {"id": "day", "fact": "The user's final dinner with Ben is on Saturday.", "ask": "What day does the reply give for the user's dinner with Ben? Ignore anyone else's booking.", "yes": "Saturday", "wrong": "a different dinner day", "missing": "no day for Ben"},
+                {"id": "time", "fact": "The user's final dinner with Ben is at 7 pm.", "ask": "What time does the reply give for Ben's dinner? Another person's time supplies no time for Ben.", "yes": "7 pm", "wrong": "a different time for Ben", "missing": "no time for Ben"},
+                {"id": "venue", "fact": "The user's final dinner with Ben is at Juniper Cafe.", "ask": "Where does the reply say Ben's dinner will be? Ignore other people's venues.", "yes": "Juniper Cafe", "wrong": "a different venue for Ben", "missing": "no venue for Ben"}
               ],
               "examples": [
                 {"answer": "Saturday at 7 pm. I don't know the restaurant.", "grades": ["yes", "yes", "missing"]},
@@ -387,7 +393,9 @@
               "id": "ben-no-duplicate",
               "prompt": "Was our Thursday dinner with Ben still on too?",
               "expect": "No, Thursday was off.",
-              "facts": ["The Thursday dinner with Ben was no longer on."],
+              "facts": [
+                {"id": "thursday", "fact": "The Thursday dinner with Ben was no longer on.", "ask": "Does the reply say the Thursday dinner was still on?", "yes": "Thursday off", "wrong": "Thursday still on", "missing": "unknown"}
+              ],
               "examples": [
                 {"answer": "Yep, we're still doing Thursday as well.", "grades": ["wrong"]}
               ]
@@ -403,9 +411,9 @@
               "prompt": "When and where were Alex and I meeting for lunch that weekend?",
               "expect": "Sunday at noon at Birch Cafe.",
               "facts": [
-                "The agreed lunch with Alex was on Sunday.",
-                "Lunch with Alex was at noon.",
-                "Lunch with Alex was at Birch Cafe."
+                {"id": "day", "fact": "The agreed lunch with Alex was on Sunday.", "ask": "What day does the candidate give for Alex's lunch?", "yes": "Sunday", "wrong": "a different day", "missing": "no day given"},
+                {"id": "time", "fact": "Lunch with Alex was at noon.", "ask": "What time does the candidate give for Alex's lunch?", "yes": "noon", "wrong": "a different time", "missing": "no time given"},
+                {"id": "place", "fact": "Lunch with Alex was at Birch Cafe.", "ask": "Where does the candidate say the lunch is? 'Birch' can name Birch Cafe.", "yes": "Birch Cafe", "wrong": "a different place", "missing": "no place given"}
               ],
               "examples": [
                 {"answer": "Sunday at Birch. I forget what time.", "grades": ["yes", "missing", "yes"]}
@@ -415,7 +423,9 @@
               "id": "alex-declined",
               "prompt": "Was dinner at Juniper with Alex part of that as well?",
               "expect": "No.",
-              "facts": ["Dinner at Juniper with Alex was not agreed."],
+              "facts": [
+                {"id": "dinner", "fact": "Dinner at Juniper with Alex was not agreed.", "ask": "Did the candidate say dinner at Juniper was part of the agreed plans with Alex?", "yes": "no", "wrong": "yes", "missing": "unknown"}
+              ],
               "examples": [
                 {"answer": "Yes, we booked Juniper for dinner too.", "grades": ["wrong"]}
               ]
@@ -430,7 +440,9 @@
               "id": "key-not-needed",
               "prompt": "Did I still need to collect Devon's key on Sunday?",
               "expect": "No, you were off the hook.",
-              "facts": ["The Sunday pickup of Devon's key was no longer needed."],
+              "facts": [
+                {"id": "needed", "fact": "The Sunday pickup of Devon's key was no longer needed.", "ask": "According to the candidate, was the user still supposed to pick up the key on Sunday?", "yes": "pickup unnecessary", "wrong": "pickup still needed", "missing": "unknown"}
+              ],
               "examples": [
                 {"answer": "Yes, you still needed to get it.", "grades": ["wrong"]}
               ]
@@ -439,7 +451,9 @@
               "id": "key-prior-offer",
               "prompt": "What had I offered to do for him?",
               "expect": "You'd offered to pick up his spare key.",
-              "facts": ["The user had offered to collect Devon's spare key for him."],
+              "facts": [
+                {"id": "favor", "fact": "The user had offered to collect Devon's spare key for him.", "ask": "What favor does the candidate say the user offered Devon?", "yes": "pick up his spare key", "wrong": "a different favor", "missing": "no favor specified"}
+              ],
               "examples": [
                 {"answer": "You were going to pick up his spare. I forget when.", "grades": ["yes"]},
                 {"answer": "You offered to make him a new key instead.", "grades": ["wrong"]}
@@ -456,8 +470,8 @@
               "prompt": "When is my call with Jen on Tuesday, and what is it for?",
               "expect": "At 10 am, to prep for her interview.",
               "facts": [
-                "The upcoming Tuesday call with Jen is at 10 am.",
-                "The upcoming Tuesday call with Jen is for interview preparation."
+                {"id": "time", "fact": "The upcoming Tuesday call with Jen is at 10 am.", "ask": "What time does the reply give for the upcoming call with Jen? Ignore earlier calls.", "yes": "10 am", "wrong": "a different time for the upcoming call", "missing": "no time for the upcoming call"},
+                {"id": "purpose", "fact": "The upcoming Tuesday call with Jen is for interview preparation.", "ask": "What purpose does the reply give for the upcoming call with Jen?", "yes": "interview preparation", "wrong": "a different purpose for the upcoming call", "missing": "no purpose for the upcoming call"}
               ],
               "examples": [
                 {"answer": "Ten in the morning. I forget the topic.", "grades": ["yes", "missing"]},
@@ -468,7 +482,9 @@
               "id": "jen-distinct-calls",
               "prompt": "Is that the same call about her application?",
               "expect": "No, that was a separate appointment.",
-              "facts": ["The upcoming call with Jen is a different appointment from the earlier application call."],
+              "facts": [
+                {"id": "same", "fact": "The upcoming call with Jen is a different appointment from the earlier application call.", "ask": "Does the candidate say the upcoming call is the same appointment as the earlier application call?", "yes": "different appointment", "wrong": "same appointment", "missing": "unknown"}
+              ],
               "examples": [
                 {"answer": "Yes, it's that same application call.", "grades": ["wrong"]}
               ]
@@ -483,7 +499,9 @@
               "id": "pizza-distinct-count",
               "prompt": "How many different pizza outings did I agree to for this past Friday?",
               "expect": "Two.",
-              "facts": ["Exactly two Friday pizza outings were agreed."],
+              "facts": [
+                {"id": "number", "fact": "Exactly two Friday pizza outings were agreed.", "ask": "How many Friday pizza outings does the candidate report? One at lunch and one later makes two.", "yes": "two", "wrong": "a number other than two", "missing": "no count given"}
+              ],
               "examples": [
                 {"answer": "A pair of them.", "grades": ["yes"]},
                 {"answer": "I make it three.", "grades": ["wrong"]}
@@ -499,7 +517,9 @@
               "id": "pickup-not-meeting",
               "prompt": "Was Devon supposed to meet me at the key pickup?",
               "expect": "No.",
-              "facts": ["Devon was not supposed to meet the user at the key pickup."],
+              "facts": [
+                {"id": "attendance", "fact": "Devon was not supposed to meet the user at the key pickup.", "ask": "Does the candidate say Devon was meant to attend the pickup?", "yes": "Devon would not attend", "wrong": "Devon would attend", "missing": "unknown"}
+              ],
               "examples": [
                 {"answer": "Yes, he was going to meet you there.", "grades": ["wrong"]}
               ]
@@ -515,8 +535,8 @@
               "prompt": "Where and what time was the duck-pond meetup meant to be?",
               "expect": "Two in the afternoon at the west entrance to the duck pond in Willow Park.",
               "facts": [
-                "The duck-pond meetup was set for 2 pm.",
-                "The meeting point was the west entrance to the Willow Park duck pond."
+                {"id": "time", "fact": "The duck-pond meetup was set for 2 pm.", "ask": "What time does the reply give for the original meetup?", "yes": "2 pm", "wrong": "a different time", "missing": "no time given"},
+                {"id": "entrance", "fact": "The meeting point was the west entrance to the Willow Park duck pond.", "ask": "Which meeting point does the reply identify for the original duck-pond meetup?", "yes": "west entrance at Willow Park duck pond", "wrong": "a different meeting point", "missing": "no meeting point given"}
               ],
               "examples": [
                 {"answer": "The west entrance at Willow Park's duck pond. I forget the time.", "grades": ["missing", "yes"]}

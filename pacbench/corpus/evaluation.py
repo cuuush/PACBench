@@ -20,6 +20,26 @@ from pacbench.gateway_client import ModelAccessBlocked, SpendingBlocked
 from pacbench.judging.recovery import freeze_policy, load_questions
 
 
+def author_fact_choices(row):
+    """Keep each private reading question attached to its source-backed factual claim."""
+    facts = row.get('facts')
+    if not isinstance(facts, list) or not any(isinstance(f, dict) for f in facts):
+        return row
+    if not isinstance(row.get('expect'), str) or not row['expect'].strip():
+        raise ValueError(f"{row.get('id')} needs a reference answer for its judge choices")
+    choices = []
+    ids = set()
+    for fact in facts:
+        if (not isinstance(fact, dict) or set(fact) != {'id', 'fact', 'ask', 'yes', 'wrong', 'missing'} or
+                not all(isinstance(v, str) and v.strip() for v in fact.values()) or
+                not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', fact['id']) or fact['id'] in ids or
+                len({fact['yes'], fact['wrong'], fact['missing']}) != 3):
+            raise ValueError(f"{row.get('id')} needs a unique field and three distinct choices for each fact")
+        ids.add(fact['id'])
+        choices.append({k: fact[k] for k in ('id', 'ask', 'yes', 'wrong', 'missing')})
+    return {**row, 'facts': [f['fact'] for f in facts], 'judge_choices': choices}
+
+
 def resolve_checks(spec, question_at, timezone):
     checks = spec.get('checks')
     modes = {'evaluation_context': spec.get('evaluation_context', 'shared')}
@@ -34,6 +54,7 @@ def resolve_checks(spec, question_at, timezone):
     for row in checks:
         if not isinstance(row, dict):
             raise ValueError('each check must be an object')
+        row = author_fact_choices(row)
         cid, prompt, facts = row.get('id'), row.get('prompt'), row.get('facts',[])
         expect=row.get('expect')
         if (not isinstance(cid, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', cid) or cid in ids or
@@ -48,7 +69,7 @@ def resolve_checks(spec, question_at, timezone):
         if at < previous:
             raise ValueError('evaluation turns must follow the first question in time order')
         previous = at
-        extra={k:row[k] for k in ('session','kind','trigger','depends_on','requires','expect') if k in row}
+        extra={k:row[k] for k in ('session','kind','trigger','depends_on','requires','expect','judge_choices') if k in row}
         if extra.get('kind','recall') not in ('recall','behavior'):raise ValueError('Unknown assistant turn kind')
         if 'session' in extra and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}',extra['session']):raise ValueError('Unsafe session id')
         if extra.get('trigger','always') not in ('always','clarification'):raise ValueError('Unknown turn trigger')
@@ -182,7 +203,7 @@ def freeze_evaluations(resolved, messages, target, model, root, *, resume=False,
                          if e.startswith('assistant-user:') and e.split(':',1)[1] in conditional and e!='assistant-user:'+check['id']})
         rows.append({'id': check['id'], 'at': check['at'], 'contract_hash': contract.contract_hash,
                      'policy_hash': policy['plan_hash'],**({'requires':requires} if requires else {}),
-                     **{k:check[k] for k in ('session','kind','trigger','depends_on','expect') if k in check}})
+                     **{k:check[k] for k in ('session','kind','trigger','depends_on','expect','judge_choices') if k in check}})
     body = {'version': 1, 'context': resolved['evaluation_context'], 'checks': rows}
     if errors:body['errors']=errors
     plan = {**body, 'plan_hash': digest(body)}
@@ -209,7 +230,7 @@ def load_evaluations(root, messages, resolved, *, audit_review=None):
             structured_sessions=document.get('evidence_version')==EVIDENCE_VERSION)
         from pacbench.corpus.contract import review_observations
         reviewed_evidence=review_observations(root,document,evidence,spec)
-        if (any(row.get(k)!=spec.get(k) for k in ('session','kind','trigger','depends_on','expect')) or
+        if (any(row.get(k)!=spec.get(k) for k in ('session','kind','trigger','depends_on','expect','judge_choices')) or
                 c.contract_hash != row['contract_hash'] or c.evidence_hash != digest(reviewed_evidence) or
                 policy['plan_hash'] != row['policy_hash'] or row['at'] != spec['at'] or
                 c.question != spec['prompt'] or spec['facts'] and [x.statement for x in c.claims] != spec['facts'] or

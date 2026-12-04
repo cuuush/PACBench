@@ -464,6 +464,54 @@ def test_calibration_rejects_incomplete_answer_keys_before_model_access():
         examples(spec)
 
 
+def test_authored_choices_are_bound_to_their_facts_and_private_answer_keys():
+    from pathlib import Path
+    from unittest.mock import Mock
+    from pacbench.corpus.evaluation import public_prompt_evidence, resolve_checks
+    from pacbench.corpus.prepare import normalize_week
+    from pacbench.judging.calibration import examples
+    from pacbench.judging.facts import fact_response_format, grade_facts
+    from pacbench.judging.grade import UnusableJudgeResponse
+
+    spec = json.loads(Path('specs/pizza_week.json').read_text())
+    case = examples(spec)[1]
+    assert case['answer'] == 'Lunch and dinner, both pizza.' and case['expected'] == ['yes', 'yes']
+    choices = case['choices']
+    assert [r['id'] for r in choices] == ['lunch', 'evening']
+    properties = fact_response_format(2, choices)['json_schema']['schema']['properties']
+    assert properties['evening']['enum'] == [choices[1][k] for k in ('yes', 'wrong', 'missing')]
+    facts = dict(zip(('fact-1', 'fact-2'), case['facts'], strict=True))
+    reply = json.dumps({'evening': choices[1]['missing'], 'lunch': choices[0]['yes']})
+    generate = Mock(return_value=reply)
+    def grade():
+        return grade_facts(case['question'], 'Lunch with Maya. I forget the rest.', facts, generate,
+                           reference_answer=case['reference'], choices=choices, question_at=case['at'])
+    assert grade() == {'fact-1': 'correct', 'fact-2': 'missed'}
+    generate.assert_called_once()
+    payload = json.loads(generate.call_args.args[0].split('\n', 1)[1])
+    assert set(payload) == {'user_question', 'reference_answer', 'reply_to_check', 'questions_about_the_reply', 'asked_on'}
+    assert payload['questions_about_the_reply']['evening']['options'] == properties['evening']['enum']
+    for invalid in ({'lunch': choices[0]['yes']}, {'lunch': choices[0]['yes'], 'evening': 'maybe'}):
+        generate.return_value = json.dumps(invalid)
+        with pytest.raises(UnusableJudgeResponse):
+            grade()
+    week = normalize_week(spec)
+    row = resolve_checks(week, case['at'], week['timezone'])['checks'][0]
+    assert row['facts'] == case['facts'] and row['judge_choices'] == choices
+    evidence = public_prompt_evidence(row, 'shared', True)
+    assert evidence['text'].endswith(case['question']) and case['reference'] not in evidence['text']
+
+
+def test_duplicate_authored_fields_and_indistinguishable_options_are_rejected():
+    from pacbench.corpus.evaluation import author_fact_choices
+
+    field = {'id': 'street', 'fact': 'Pine Street.', 'ask': 'Which street?', 'yes': 'Pine',
+             'wrong': 'another street', 'missing': 'no street given'}
+    for invalid in ([field, field], [{**field, 'wrong': 'Pine'}]):
+        with pytest.raises(ValueError, match='distinct choices'):
+            author_fact_choices({'id': 'lunch', 'expect': 'Pine.', 'facts': invalid})
+
+
 def test_calibration_records_unanswered_examples_when_the_route_stops(tmp_path, monkeypatch):
     from contextlib import nullcontext
     from types import SimpleNamespace

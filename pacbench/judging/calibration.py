@@ -36,6 +36,7 @@ def examples(spec, week_start=None):
                 raise ValueError(f"{row['id']} needs an answer and one yes, wrong or missing per fact")
             cases.append({'question_id': row['id'], 'question': row['prompt'], 'at': row['at'],
                           'reference': row['expect'], 'facts': facts, 'answer': example['answer'],
+                          **({'choices': row['judge_choices']} if 'judge_choices' in row else {}),
                           'expected': example['grades']})
     if not cases:
         raise ValueError('The spec has no questions to calibrate')
@@ -75,7 +76,7 @@ def main(argv=None):
                 result = {'question_id': case['question_id'], 'actual': None}
                 def generate(prompt):
                     response = judge.complete([{'role': 'user', 'content': prompt}],
-                                              response_format=fact_response_format(len(case['facts'])))
+                                              response_format=fact_response_format(len(case['facts']), case.get('choices')))
                     path = Path(response.record_path)
                     result['receipt'] = str(path.relative_to(output))
                     if read_json(path)['response']['choices'][0]['finish_reason'] != 'stop':
@@ -84,7 +85,7 @@ def main(argv=None):
                 facts = {str(index): fact for index, fact in enumerate(case['facts'])}
                 try:
                     grades = grade_facts(case['question'], case['answer'], facts, generate, question_at=case['at'],
-                                        reference_answer=case['reference'])
+                                        reference_answer=case['reference'], choices=case.get('choices'))
                     result['actual'] = list(grades.values())
                 except UnusableJudgeResponse as error:
                     result['error'] = str(error)

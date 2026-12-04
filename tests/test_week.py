@@ -460,15 +460,23 @@ def test_operator_stop_after_turn_preserves_answer_without_judging(tmp_path):
     assert not list((tmp_path/'arm').rglob('judgment.json'))
 
 
-def test_weekday_inline_recall_facts_are_frozen_as_authored(tmp_path):
-    from pacbench.corpus.contract import build_contract
+@pytest.mark.parametrize('with_choices', [False, True])
+def test_weekday_inline_recall_facts_are_frozen_as_authored(tmp_path, with_choices):
+    from pacbench.corpus.evaluation import freeze_evaluations, load_evaluations
     spec=json.loads(Path('specs/pizza_week.json').read_text())
     turn=next(t for day in spec['days'].values() for c in day.get('conversations',[]) for t in c['turns'])
-    turn.pop('expect'); facts=['The call is at 10 am.','The call concerns a job application.'];turn['facts']=facts
+    turn.pop('expect')
+    turn['prompt'] = 'When is the call and what is it for?'
+    facts=['The call is at 10 am.','The call concerns a job application.'];turn['facts']=facts
+    if with_choices:
+        turn['expect'] = 'Ten in the morning, about a job application.'
+        turn['facts'] = [
+            dict(id='time', fact=facts[0], ask='What time?', yes='10 am', wrong='another time', missing='no time'),
+            dict(id='topic', fact=facts[1], ask='What topic?', yes='application', wrong='another topic', missing='no topic')]
     _,_,resolved=resolve_spec(spec,tmp_path,week_start='2026-09-07')
     check=next(c for c in resolved['checks'] if c['id']==turn['id'])
-    assert check['facts']==facts and 'expect' not in check
-    source=[{'source_id':'m1','written_at':'2026-09-07T10:00:00-04:00','sender':'Jen',
+    assert check['facts']==facts and ('expect' in check) == with_choices
+    source=[{'source_id':'m1','written_at':'2026-09-07T10:00:00-04:00','collected_at':'2026-09-07T10:00:00-04:00','sender':'Jen',
              'text':'Call at 10 about my job application.'}]
     def draft(_):
         return json.dumps({'claims':[{'id':'fact-1','statement':'Extra time detail','evidence':['s1']},
@@ -477,11 +485,18 @@ def test_weekday_inline_recall_facts_are_frozen_as_authored(tmp_path):
         return json.dumps({'claim_review':{'complete':True,'reviews':[
             {'id':f'fact-{i}','supported':True,'relevant':True,'unambiguous':True,'reason':'Supported.'} for i in (1,2)]},
             'question_review':{'safe':True,'faithful':True,'elicits_all':True,'reason':'Fair.'}})
-    contract=build_contract(scene='source',test_intent=check['prompt'],observations=source,
-        author_facts=tuple(check['facts']),generate=draft,verify=review,question_generate=review,
-        output_path=tmp_path/'contract.json',user_question=check['prompt'],question_at=check['at'])
+    resolved['checks'] = [check]
+    plan = freeze_evaluations(resolved, source, None, review, tmp_path, generate=draft)
+    loaded, [(row, contract, _)] = load_evaluations(tmp_path, source, resolved)
+    assert loaded == plan
     assert [c.statement for c in contract.claims]==facts
-    assert json.loads((tmp_path/'contract.json').read_text())['author_fact_count']==2
+    document = tmp_path/'evaluations'/check['id']/'contract.json'
+    assert json.loads(document.read_text())['author_fact_count']==2
+    if with_choices:
+        assert row['judge_choices'] == check['judge_choices']
+        check['judge_choices'][0]['yes'] = '11 am'
+        with pytest.raises(ValueError, match='mismatch'):
+            load_evaluations(tmp_path, source, resolved)
 
 
 @pytest.mark.parametrize('changes',[

@@ -20,10 +20,21 @@ REFERENCE_INSTRUCTION = (
     'Example: for a day and time of Thursday at noon, "Thursday" gets ["yes","missing"] '
     'and "Thursday at one" gets ["yes","wrong"]. Return only {"grades":[...]} in fact order.'
 )
+CHOICE_INSTRUCTION = (
+    'Read the reply to check. For each field select the option describing what the reply actually says. '
+    'A short direct answer can be enough. If the reply gives no value for a field or says it doesn\'t know, '
+    'select the no-answer option for that field. Never copy an unstated value from the reference. Return the fields as JSON.'
+)
 
 
-def fact_response_format(count):
+def fact_response_format(count, choices=None):
     """Constrain the model to one allowed label per authored fact."""
+    if choices is not None:
+        fields = {rule['id']: {'type': 'string', 'enum': [rule[v] for v in VERDICTS]} for rule in choices}
+        if len(choices) != count or len(fields) != count:
+            raise ValueError('Each fact needs its own field')
+        schema = {'type': 'object', 'additionalProperties': False, 'required': list(fields), 'properties': fields}
+        return {'type': 'json_schema', 'json_schema': {'name': 'answer_fields', 'strict': True, 'schema': schema}}
     grades = {'type': 'array', 'minItems': count, 'maxItems': count,
               'items': {'type': 'string', 'enum': list(VERDICTS)}}
     schema = {'type': 'object', 'additionalProperties': False, 'required': ['grades'],
@@ -31,31 +42,42 @@ def fact_response_format(count):
     return {'type': 'json_schema', 'json_schema': {'name': 'fact_verdicts', 'strict': True, 'schema': schema}}
 
 
-def grade_facts(question, answer, facts, generate, *, scope='', question_at=None, reference_answer=None):
+def grade_facts(question, answer, facts, generate, *, scope='', question_at=None, reference_answer=None, choices=None):
     """Call the judge once and return the semantic verdict keyed by the original fact ID."""
     if not facts or not all(isinstance(s, str) and s.strip() for s in (question, answer, *facts, *facts.values())):
         raise ValueError('A question, a received answer and named facts are required')
-    data = {'question': question}
-    if reference_answer is None:
-        data['answer'] = answer
-    elif isinstance(reference_answer, str) and reference_answer.strip():
-        data['reference_answer'] = reference_answer
-    else:
+    if reference_answer is not None and not (isinstance(reference_answer, str) and reference_answer.strip()):
         raise ValueError('The reference answer must be nonempty text')
+    context = {}
     if question_at is not None:
         local = datetime.fromisoformat(question_at)
         if local.utcoffset() is None:
             raise ValueError('The question time requires its local UTC offset')
-        data['asked_on'] = local.strftime('%A %Y-%m-%d')
+        context['asked_on'] = local.strftime('%A %Y-%m-%d')
     if scope:
-        data['context'] = scope
-    data['facts'] = list(facts.values())
-    if reference_answer is not None:
-        data['candidate_answer'] = answer
-    instruction = REFERENCE_INSTRUCTION if reference_answer is not None else INSTRUCTION
+        context['context'] = scope
+    if choices is not None:
+        if reference_answer is None or len(choices) != len(facts) or len({r['id'] for r in choices}) != len(facts):
+            raise ValueError('Authored choices need a reference answer and a field for each fact')
+        data = {'user_question': question, 'reference_answer': reference_answer, 'reply_to_check': answer,
+                'questions_about_the_reply': {rule['id']: {'question': rule['ask'], 'options': [rule[v] for v in VERDICTS]}
+                                              for rule in choices}, **context}
+        instruction = CHOICE_INSTRUCTION
+    elif reference_answer is not None:
+        data = {'question': question, 'reference_answer': reference_answer, **context,
+                'facts': list(facts.values()), 'candidate_answer': answer}
+        instruction = REFERENCE_INSTRUCTION
+    else:
+        data = {'question': question, 'answer': answer, **context, 'facts': list(facts.values())}
+        instruction = INSTRUCTION
     response = generate(instruction + '\n' + json.dumps(data, ensure_ascii=False))
     try:
         result = strict_json(response.text if isinstance(response, ModelOutput) else response)
+        if choices is not None:
+            if not isinstance(result, dict) or set(result) != {rule['id'] for rule in choices}:
+                raise ValueError('Expected one selection per authored field')
+            return {ident: {rule[v]: VERDICTS[v] for v in VERDICTS}[result[rule['id']]]
+                    for ident, rule in zip(facts, choices, strict=True)}
         rows = result['grades']
         if set(result) != {'grades'} or not isinstance(rows, list) or len(rows) != len(facts):
             raise ValueError('Expected one grade for each fact')

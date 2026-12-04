@@ -219,6 +219,7 @@ def clock_on_day(day, value):
 def normalize_week(spec, week_start=None):
     """Expand readable weekdays and reusable channels only at preparation time."""
     if 'days' not in spec and 'weeks' not in spec:return spec
+    from pacbench.corpus.evaluation import author_fact_choices
     if 'days' in spec and 'weeks' in spec:raise ValueError('Use days or weeks, not both')
     if any(k in spec for k in ('scenes','checks','facts')):
         raise ValueError('Weeks use inline scene facts and turn expectations, without a top-level fact catalog')
@@ -308,7 +309,7 @@ def normalize_week(spec, week_start=None):
         for conversation in day.get('conversations',[]):
             session=conversation['id'];clock=clock_on_day(date,conversation['time'])
             for index,turn in enumerate(conversation['turns']):
-                row=dict(turn)
+                row=author_fact_choices(dict(turn))
                 if 'criteria' in row or not ('expect' in row or 'facts' in row):
                     raise ValueError('Assistant turn needs either English expect or inline facts')
                 if 'expect' in row:

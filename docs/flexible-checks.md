@@ -11,7 +11,10 @@ Put conversations under the weekday where they happen. Each has an `id`, a human
      "expect": "Lunch with Maya and Leo, then dinner with Devon.",
      "facts": ["Identifies the lunch outing.", "Identifies the evening outing."]},
     {"id": "lunch-street", "prompt": "What street is the lunch place on?",
-     "expect": "Pine Street.", "facts": ["The lunch place is on Pine Street."],
+     "expect": "Pine Street.",
+     "facts": [{"id": "street", "fact": "The lunch place is on Pine Street.",
+                "ask": "Which street does the reply name for lunch?",
+                "yes": "Pine", "wrong": "a different street", "missing": "no lunch street given"}],
      "examples": [{"answer": "On Pine.", "grades": ["yes"]},
                   {"answer": "Oak Street.", "grades": ["wrong"]},
                   {"answer": "Mario's. I forget the street.", "grades": ["missing"]}]}
@@ -19,7 +22,7 @@ Put conversations under the weekday where they happen. Each has an `id`, a human
 }
 ```
 
-Run `python -m pacbench calibrate specs/pizza_week.json` to inspect every example and expected label offline. Add `--budget-usd AMOUNT` to test them through OpenRouter with reasoning off. Each question's `expect` gives the judge a reference answer. Additional `examples` can test paraphrases, partial answers and incorrect answers. The judge compares each candidate with the reference on the listed facts. The response schema permits one label per fact. Code compares those labels with the author's private answer key. Inspect any mismatch before freezing the benchmark. The reviewed 17-question week remains available as `run pizza-week`.
+Run `python -m pacbench calibrate specs/pizza_week.json` to inspect every example and expected label offline. Add `--budget-usd AMOUNT` to test them through OpenRouter with reasoning off. Start with the reference answer in `expect`. For each requested detail, write the question the judge should answer about the reply and its three possible readings. The judge selects one option for each detail in one call. Code maps selections to grades and checks them against the author's examples. Include a short paraphrase, a plausible wrong value and an omission where they could be confused. The reviewed 17-question week remains available as `run pizza-week`.
 
 Turns in the same conversation resume one actual Hermes session. A different conversation ID starts fresh while preserving the provider's memory. Reuse an ID on a later day to resume it. Each turn can override `time`; otherwise turns are two minutes apart. Planned story turns are distinct from omission-recovery follow-ups.
 

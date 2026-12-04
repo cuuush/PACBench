@@ -298,7 +298,7 @@ def _receipt(path,messages,added,notices):
         'readiness_scope':'Source transport only; no provider processing or membership extraction claim'}
 
 
-def native_control_read_witness(source, prior_rowid):
+def native_control_read_witness(source, prior_rowid, *, frozen_messages=None):
     """Verified bodyless participant notices count as reads, never as dialogue.
 
     Only the explicit temporal fixture condition can justify an extra native read.
@@ -310,8 +310,26 @@ def native_control_read_witness(source, prior_rowid):
     if set(state.get('artifact_sha256',{}))!={'chat.db','chat.contacts.abcddb','chat.contacts.vcf'}:
         raise ValueError('Native fixture artifact bindings missing')
     for name,digest in state.get('artifact_sha256',{}).items():
-        if hashlib.sha256((source/name).read_bytes()).hexdigest()!=digest:raise ValueError('Native fixture artifact changed')
-    batch = {m['source_id']: m for m in json.loads((source / 'messages.json').read_text())}
+        if file_sha(source/name)!=digest:raise ValueError('Native fixture artifact changed')
+    if frozen_messages is None:
+        messages = json.loads((source / 'messages.json').read_text())
+    else:
+        # The final audit has the complete frozen dialogue, including earlier checkpoints.
+        messages = frozen_messages
+        history = {}
+        for m in sorted(messages, key=lambda m: (apple_ns(m['written_at']), m['source_id'])):
+            frames = history.setdefault(m['thread'], [])
+            roster = m['structured']['participants']
+            previous = frames[-1]['participants'] if frames else []
+            if roster == previous:
+                continue
+            if previous and (roster[:len(previous)] != previous or len(previous) < 3):
+                raise ValueError('Unsupported change to frozen membership')
+            frames.append({'at':m['written_at'], 'boundary_source_id':m['source_id'], 'participants':roster,
+                           'added':roster[len(previous):] if previous else [], 'actor':None})
+        if history != {name:thread['history'] for name,thread in state['threads'].items()}:
+            raise ValueError('Native membership history differs from frozen dialogue')
+    batch = {m['source_id']: m for m in messages}
     expected = Counter()
     for thread in state['threads'].values():
         for frame in thread['history'][1:]:

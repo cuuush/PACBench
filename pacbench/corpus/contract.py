@@ -60,11 +60,7 @@ def combined_review_prompt(claim_prompt, question_prompt):
 
 
 def shared_context_review_prompt(*, claims, author_facts, dialogue, question_at, user_question, test_intent, review_version=AUTHORING_VERSION):
-    claim_prompt, question_prompt = contract_review_prompts(
-        claims=claims, author_facts=author_facts, dialogue=dialogue, question_at=question_at,
-        user_question=user_question, test_intent=test_intent,review_version=review_version)
-    claim_instructions = claim_prompt.split("\n\nQuestion time: ", 1)[0]
-    question_instructions = question_prompt.split("\nQuestion time: ", 1)[0]
+    claim_instructions, question_instructions = _review_instructions(review_version)
     return ("Independently perform both reviews using the shared context below. Return one JSON object with exactly "
             "two objects, claim_review and question_review; preserve each review's "
             "requested fields and decide both independently.\n\n"
@@ -112,9 +108,8 @@ def _fact_instruction(author_facts):
     return fact_instruction
 
 
-def contract_review_prompts(*, claims, author_facts, dialogue, question_at, user_question, test_intent, review_version=AUTHORING_VERSION):
+def _review_instructions(review_version):
     if review_version not in {AUTHORING_VERSION,'event-scoped-v8-attribute-anchors'}:raise ValueError('Unknown contract review version')
-    fact_instruction = _fact_instruction(author_facts)
     claim_review_prompt = (
         "Review each proposed claim against the dialogue and test intent. "
         "Reject claims not required by the test intent even when supported by "
@@ -141,9 +136,7 @@ def contract_review_prompts(*, claims, author_facts, dialogue, question_at, user
         '{"complete":true,"coverage_reason":"brief explanation",'
         '"reviews":[{"id":"claim-id","supported":true,'
         '"relevant":true,"unambiguous":true,"reason":"brief explanation"}]}. '
-        "One review per claim in order.\n\n"
-        f"Question time: {question_at}\nPublic question: {user_question}\nTest intent: {test_intent}\n{fact_instruction}Frozen dialogue:\n{dialogue}\n"
-        f"Proposed claims: {json.dumps([vars(c) for c in claims])}")
+        "One review per claim in order.")
     supplied_question_review_prompt = (
         "Check this evaluation prompt against the dialogue and expected facts. "
         "Does it reasonably invite every expected fact, without supplying their answers "
@@ -160,9 +153,7 @@ def contract_review_prompts(*, claims, author_facts, dialogue, question_at, user
         "a fresh question can test their persistence without assuming the assistant stored them. "
         "For assistant-channel rows, thread identifies the session; source IDs identify turns. "
         "Event membership needs source evidence, not private authored intent. "
-        'Return ONLY JSON {"safe":true,"faithful":true,"elicits_all":true,"reason":"explanation"}.\n'
-        f"Question time: {question_at}\nPrompt: {user_question.strip() if isinstance(user_question,str) else user_question}\n"
-        f"Expected facts: {json.dumps([vars(c) for c in claims])}\nDialogue:\n{dialogue}")
+        'Return ONLY JSON {"safe":true,"faithful":true,"elicits_all":true,"reason":"explanation"}.')
     if review_version=='event-scoped-v8-attribute-anchors':
         claim_review_prompt=('Atomicity: distinguish target identification from scored attributes. '
             'A date, person or venue used to identify the event is not automatically a second scored fact. '
@@ -175,6 +166,15 @@ def contract_review_prompts(*, claims, author_facts, dialogue, question_at, user
             'is not established; reject an invented entity or a demand to assert an unsupported definite value. '
             'A retrospective request for recorded plans does not assert that a past event actually happened. '+supplied_question_review_prompt)
     return claim_review_prompt, supplied_question_review_prompt
+
+
+def contract_review_prompts(*, claims, author_facts, dialogue, question_at, user_question, test_intent, review_version=AUTHORING_VERSION):
+    claim, question = _review_instructions(review_version)
+    proposed = json.dumps([vars(c) for c in claims])
+    return (f"{claim}\n\nQuestion time: {question_at}\nPublic question: {user_question}\nTest intent: {test_intent}\n"
+            f"{_fact_instruction(author_facts)}Frozen dialogue:\n{dialogue}\nProposed claims: {proposed}",
+            f"{question}\nQuestion time: {question_at}\nPrompt: {user_question.strip() if isinstance(user_question,str) else user_question}\n"
+            f"Expected facts: {proposed}\nDialogue:\n{dialogue}")
 
 
 def build_contract(*, scene: str, test_intent: str,
@@ -286,17 +286,14 @@ def build_contract(*, scene: str, test_intent: str,
         seen.add(cid)
         claims.append(ContractClaim(cid, statement.strip(), tuple(evidence)))
 
-    claim_review_prompt, supplied_question_review_prompt = contract_review_prompts(
-        claims=claims, author_facts=author_facts, dialogue=dialogue, question_at=question_at,
-        user_question=user_question, test_intent=test_intent,review_version=review_version)
+    review_inputs = dict(claims=claims, author_facts=author_facts, dialogue=dialogue, question_at=question_at,
+                         user_question=user_question, test_intent=test_intent, review_version=review_version)
     combined_receipt = None
     question_review = None
     if user_question is not None:
         if not isinstance(user_question, str) or not 1 <= len(user_question.strip()) <= 4000:
             raise ValueError("supplied evaluation prompt must be bounded nonempty text")
-        prompt = shared_context_review_prompt(
-            claims=claims, author_facts=author_facts, dialogue=dialogue, question_at=question_at,
-            user_question=user_question, test_intent=test_intent,review_version=review_version)
+        prompt = shared_context_review_prompt(**review_inputs)
         combined, response, actual_prompt = _call_json_with_receipt(verify, prompt)
         reviewed, question_review = combined.get('claim_review'), combined.get('question_review')
         if not isinstance(reviewed,dict) or not isinstance(question_review,dict):
@@ -304,7 +301,7 @@ def build_contract(*, scene: str, test_intent: str,
         combined_receipt = {'prompt_format': 'shared-context-v2', 'prompt': actual_prompt, 'response': _text(response),
                             'model_call': response.record_path if isinstance(response,ModelOutput) else None}
     else:
-        reviewed = _call_json(verify, claim_review_prompt)
+        reviewed = _call_json(verify, contract_review_prompts(**review_inputs)[0])
     reviews = reviewed.get("reviews")
     if (reviewed.get("complete") is not True or
             not isinstance(reviews, list) or len(reviews) != len(claims) or
@@ -328,52 +325,52 @@ def build_contract(*, scene: str, test_intent: str,
                 _claim_feedback={'claims':proposed['claims'],'review':reviewed},review_version=review_version)
         raise ValueError(f"contract review rejected claims: {reviewed}")
 
-    question_prompt = (
-        "Write one short, casual question a person would actually text to "
-        "their assistant. It should invite a useful recap that covers the "
-        "claims, but must not read like an evaluation checklist or enumerate "
-        "who/where/when fields. Give the assistant a useful scope, such as "
-        "this weekend's plans; 'where do things stand?' alone is too vague. "
-        "If the claims include completed events, ask about what happened as "
-        "well as what is coming up. If a plan changed, a natural question can "
-        "ask what changed. "
-        "Do not reveal any answer, person, venue, time, or other claim value. "
-        "Do not presuppose unsupported facts. "
-        'Return only JSON: {"question":"..."}.\n\n'
-        f"Test intent: {test_intent or 'Ask about all required facts.'}\n"
-        f"Claims: {json.dumps([vars(c) for c in claims])}")
-    question_review_prompt = (
-        "Check the proposed user question against the frozen dialogue and "
-        "claims. Does it give a useful topic or time scope without being a "
-        "checklist? A question with no identifiable scope, such as 'where do "
-        "things stand?', should be rejected. Does it reveal an answer to a "
-        "claim? Does it assert or "
-        "presuppose anything the dialogue does not establish, including who "
-        "bought, booked, chose, or agreed to something? Return only JSON: "
-        '{"safe":true,"faithful":true,"reason":"brief explanation"}. '
-        "Safe means no answer is disclosed; faithful means the question has "
-        "a useful scope and every factual presupposition is supported by the "
-        "dialogue.\n\n"
-        f"Frozen dialogue:\n{dialogue}\nQuestion: {{question}}\nClaims: "
-        f"{json.dumps([vars(c) for c in claims])}")
-    question = None
-    correction = ""
     if user_question is not None:
         question = user_question.strip()
         if (any(question_review.get(k) is not True for k in ("safe", "faithful", "elicits_all")) or
                 not isinstance(question_review.get('reason'),str) or not question_review['reason'].strip()):
             raise ValueError(f"supplied prompt cannot fairly elicit its facts: {question_review}")
-    for _ in range(0 if user_question is not None else 2):
-        question_doc = _call_json(question_generate, question_prompt + correction)
-        question = question_doc.get("question")
-        if not isinstance(question, str) or not question.strip().endswith("?"):
-            raise ValueError("question generator returned no usable question")
-        question_review = _call_json(verify, question_review_prompt.replace("{question}", question))
-        if question_review.get("safe") is True and question_review.get("faithful") is True:
-            break
-        correction = (f"\nThe previous question was rejected: {question}. "
-                      f"Reason: {question_review.get('reason', 'unspecified')}. "
-                      "Write a different question that fixes this problem.")
+    else:
+        question_prompt = (
+            "Write one short, casual question a person would actually text to "
+            "their assistant. It should invite a useful recap that covers the "
+            "claims, but must not read like an evaluation checklist or enumerate "
+            "who/where/when fields. Give the assistant a useful scope, such as "
+            "this weekend's plans; 'where do things stand?' alone is too vague. "
+            "If the claims include completed events, ask about what happened as "
+            "well as what is coming up. If a plan changed, a natural question can "
+            "ask what changed. "
+            "Do not reveal any answer, person, venue, time, or other claim value. "
+            "Do not presuppose unsupported facts. "
+            'Return only JSON: {"question":"..."}.\n\n'
+            f"Test intent: {test_intent or 'Ask about all required facts.'}\n"
+            f"Claims: {json.dumps([vars(c) for c in claims])}")
+        question_review_prompt = (
+            "Check the proposed user question against the frozen dialogue and "
+            "claims. Does it give a useful topic or time scope without being a "
+            "checklist? A question with no identifiable scope, such as 'where do "
+            "things stand?', should be rejected. Does it reveal an answer to a "
+            "claim? Does it assert or "
+            "presuppose anything the dialogue does not establish, including who "
+            "bought, booked, chose, or agreed to something? Return only JSON: "
+            '{"safe":true,"faithful":true,"reason":"brief explanation"}. '
+            "Safe means no answer is disclosed; faithful means the question has "
+            "a useful scope and every factual presupposition is supported by the "
+            "dialogue.\n\n"
+            f"Frozen dialogue:\n{dialogue}\nQuestion: {{question}}\nClaims: "
+            f"{json.dumps([vars(c) for c in claims])}")
+        correction = ""
+        for _ in range(2):
+            question_doc = _call_json(question_generate, question_prompt + correction)
+            question = question_doc.get("question")
+            if not isinstance(question, str) or not question.strip().endswith("?"):
+                raise ValueError("question generator returned no usable question")
+            question_review = _call_json(verify, question_review_prompt.replace("{question}", question))
+            if question_review.get("safe") is True and question_review.get("faithful") is True:
+                break
+            correction = (f"\nThe previous question was rejected: {question}. "
+                          f"Reason: {question_review.get('reason', 'unspecified')}. "
+                          "Write a different question that fixes this problem.")
     if question_review.get("safe") is not True or question_review.get("faithful") is not True:
         raise ValueError(f"question unsafe or unfaithful: {question_review}")
     evidence_hash = hashlib.sha256(json.dumps(observations, sort_keys=True,

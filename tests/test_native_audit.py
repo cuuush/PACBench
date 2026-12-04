@@ -386,3 +386,34 @@ def test_import_only_audit_requires_no_queries_and_keeps_all_source_checks(trace
     record=arm/summary['ingestion_schedule'][0]['file'];data=json.loads(record.read_text())
     data['ready']=False;data['state']='failed';save(record,data)
     assert 'native processing did not complete' in audit_ingestion(root,arm,messages,summary,import_only=True)
+
+
+def test_shared_sources_are_read_once_and_receipts_still_belong_to_each_arm(trace, monkeypatch):
+    from shutil import copytree
+    from pacbench import document_audit
+
+    root, first = trace
+    second = root / 'repeat-2' / first.name
+    copytree(first, second)
+    summary = json.loads((root / 'summary.json').read_text())
+    summary['results'].append({**summary['results'][0], 'repetition':2})
+    save(root / 'summary.json', summary)
+    calls = []
+    inspect = document_audit.audit_sources
+    def count(*args):
+        calls.append(args[0])
+        return inspect(*args)
+    monkeypatch.setattr(document_audit, 'audit_sources', count)
+    file = summary['ingestion_schedule'][0]['file']
+    receipt = json.loads((second / file).read_text())
+    save(second / file, {**receipt, 'ready':False})
+    result = audit(root)
+    assert calls == [root]
+    assert result['errors'] == ['repeat-2/mem0: native processing did not complete']
+    directory = root / 'sources' / summary['ingestion_schedule'][0]['id']
+    with sqlite3.connect(directory/'chat.db') as db:
+        db.execute("UPDATE message SET text='Changed after first audit'")
+    result = audit(root)
+    assert calls == [root, root]
+    assert [e for e in result['errors'] if 'fixture text/owner/GUID' in e] == [
+        f'repeat-{n}/mem0: fixture text/owner/GUID differs from source' for n in (1, 2)]

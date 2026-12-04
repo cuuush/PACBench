@@ -5,9 +5,12 @@ import hashlib
 import json
 import sqlite3
 from datetime import datetime, timezone
+from email.utils import parseaddr, parsedate_to_datetime
+from functools import cache
 from itertools import accumulate
 from pathlib import Path
 
+from pacbench.evidence_store import file_sha
 from pacbench.providers.honcho import audit_honcho_receipt
 from pacbench.providers.openviking import audit_openviking_receipt
 from pacbench.providers.reme import audit_reme_resource_receipt
@@ -42,15 +45,20 @@ def _ingestion_time_bounds(timeline, windows):
     return latest_finish, earliest_start, missing
 
 
-def audit_ingestion(root, arm, messages, summary, *, import_only=False):
+def audit_sources(root, messages, summary):
+    """Read the shared frozen releases once before checking provider receipts."""
+    from email import message_from_bytes
+    from .email_fixture import mail_address
+    address_for = cache(mail_address)
+
+    @cache
+    def read_email(wire):
+        # Each checkpoint contains all earlier mail. Identical wire bytes decode identically.
+        mail = message_from_bytes(wire.encode('utf-8'))
+        body = mail.get_payload(decode=True).decode(mail.get_content_charset())
+        return parseaddr(mail['From'])[1], parsedate_to_datetime(mail['Date']), body.replace('\r\n','\n').strip()
+
     errors=[]
-    declared_clock = summary.get('provider_clocks',{}).get(arm.name)
-    if declared_clock is not None:
-        if arm.name != 'honcho':
-            errors.append('Unsupported declared native clock provider')
-        else:
-            from provider_adapters.honcho_clock import audit_evidence
-            errors.extend(audit_evidence(arm, declared_clock))
     def check(ok,msg):
         if not ok:errors.append(msg)
     schedule=summary['ingestion_schedule']
@@ -65,56 +73,85 @@ def audit_ingestion(root, arm, messages, summary, *, import_only=False):
         releases = document_releases(releases, times, zone)
     batches = list(releases)
     check(len(schedule)==len(batches),'source release schedule incomplete')
-    honcho_work={};honcho_rosters={};cognee_prior=[]
-    ingestion_windows = {}
+    checked = []
     cumulative=[]
     cumulative_mail=[]
     for row,(day,at,batch) in zip(schedule,batches):
         cumulative+=[m for m in batch if m['channel']=='imessage']
         cumulative_mail+=[m for m in batch if m['channel']=='email']
         source=root/'sources'/day
-        meta=json.loads((source/'source.json').read_text())
+        manifest_bytes = (source/'source.json').read_bytes()
+        meta = json.loads(manifest_bytes)
         ids=[m['source_id'] for m in batch]
         text=document_text(batch,at,version=version)
         check(row['id']==day and row['at']==at and row['source_ids']==ids,'source availability schedule mismatch')
         check(row['file']==f'ingestion/{day}.json' and row['source_file']==f'sources/{day}/messages.txt','unsafe or unexpected ingestion path')
-        check(hashlib.sha256((source/'source.json').read_bytes()).hexdigest()==row['source_manifest_sha256'],'source manifest hash mismatch')
+        check(hashlib.sha256(manifest_bytes).hexdigest()==row['source_manifest_sha256'],'source manifest hash mismatch')
         check(meta['version']==version and meta['source_ids']==ids and meta['at']==at,'source manifest differs from frozen observations')
         check((source/'messages.txt').read_text()==text and json.loads((source/'messages.json').read_text())==batch,'delivered source text differs from frozen observations')
         check(hashlib.sha256(text.encode()).hexdigest()==meta['document_sha256'],'source document hash mismatch')
         for name,sha in meta.get('fixture_hashes',{}).items():
-            check(Path(name).name==name,'unsafe fixture path')
-            check(hashlib.sha256((source/name).read_bytes()).hexdigest()==sha,'source fixture changed')
+            if Path(name).name != name:
+                errors.append('unsafe fixture path')
+                continue
+            check(file_sha(source/name)==sha,'source fixture changed')
         if meta.get('fixture'):
+            from pacbench.imessage_fixture import CONDITION, native_control_read_witness
             manifest=json.loads((source/'chat.fixture.json').read_text())
             check(set(manifest['messages'])=={m['source_id'] for m in cumulative},'source fixture has missing/future messages')
+            temporal = meta['fixture'].get('membership_condition') == CONDITION
+            check(temporal == (manifest['version'] == CONDITION), 'fixture membership condition mismatch')
             with sqlite3.connect(f'file:{source/"chat.db"}?mode=ro',uri=True) as db:
-                check(db.execute('SELECT count(*) FROM message').fetchone()[0]==len(cumulative),'fixture message count mismatch')
+                native = {rid:(guid, body, owner) for rid, guid, body, owner in
+                          db.execute('SELECT ROWID,guid,text,is_from_me FROM message')}
+                if temporal and manifest['version'] == CONDITION:
+                    witness = native_control_read_witness(source, 0, frozen_messages=cumulative)
+                    for rid in witness['control_rowids']:
+                        native.pop(rid)
+                check(len(native)==len(cumulative),'fixture message count mismatch')
                 for m in cumulative:
                     recorded=manifest['messages'][m['source_id']]
-                    rowdata=db.execute('SELECT guid,text,is_from_me FROM message WHERE ROWID=?',(recorded['rowid'],)).fetchone()
+                    rowdata=native.pop(recorded['rowid'],None)
                     check(rowdata==(recorded['guid'],m['text'],int(m['from_owner'])),'fixture text/owner/GUID differs from source')
                 check(not db.execute('SELECT m.ROWID FROM message m LEFT JOIN chat_message_join j ON j.message_id=m.ROWID WHERE j.chat_id IS NULL').fetchall(),'orphan source messages')
         if meta.get('mailbox'):
-            from email import message_from_bytes
-            from email.utils import parseaddr, parsedate_to_datetime
-
-            from .email_fixture import mail_address
             mailbox=json.loads((source/'mailbox.json').read_text())
             check([r['source'] for r in mailbox['messages']]==cumulative_mail,
                   'mailbox has missing, changed or future source emails')
             for item in mailbox['messages']:
-                # SMTP is a byte protocol. Parsing a Unicode string with the
-                # compat parser escapes 8-bit bodies (e.g. an em dash).
-                m=item['source'];mail=message_from_bytes(item['rfc822'].encode('utf-8'))
-                check(parseaddr(mail['From'])[1]==mail_address(m['sender']), 'email sender differs from source')
-                check(parsedate_to_datetime(mail['Date'])==datetime.fromisoformat(m['written_at']),
+                m = item['source']
+                sender, when, body = read_email(item['rfc822'])
+                check(sender==address_for(m['sender']), 'email sender differs from source')
+                check(when==datetime.fromisoformat(m['written_at']),
                       'email date differs from source')
-                check(mail.get_payload(decode=True).decode(mail.get_content_charset()).replace('\r\n','\n').strip()==m['text'].replace('\r\n','\n').strip(),
+                check(body==m['text'].replace('\r\n','\n').strip(),
                       'email body differs from source')
                 check(item['folder']==('Sent' if m['from_owner'] else 'INBOX'), 'email ownership folder mismatch')
-        record=json.loads((arm/row['file']).read_text())
-        ingestion_windows[row['id']] = record.get('usage', {})
+        checked.append((day, at, batch, ids, text, meta))
+    return errors, checked
+
+
+def audit_ingestion(root, arm, messages, summary, *, import_only=False, sources=None):
+    source_errors, releases = audit_sources(root, messages, summary) if sources is None else sources
+    errors = list(source_errors)
+    def check(ok,msg):
+        if not ok:errors.append(msg)
+    declared_clock = summary.get('provider_clocks',{}).get(arm.name)
+    if declared_clock is not None:
+        if arm.name != 'honcho':
+            errors.append('Unsupported declared native clock provider')
+        else:
+            from provider_adapters.honcho_clock import audit_evidence
+            errors.extend(audit_evidence(arm, declared_clock))
+    schedule = summary['ingestion_schedule']
+    version = summary.get('ingestion_version', VERSION)
+    zone = summary['process_timezone'] or 'America/New_York'
+    honcho_work={};honcho_rosters={};cognee_prior=[]
+    ingestion_windows = {}
+    for day, at, batch, ids, text, meta in releases:
+        source = root/'sources'/day
+        record=json.loads((arm/'ingestion'/f'{day}.json').read_text())
+        ingestion_windows[day] = record.get('usage', {})
         if record.get('delivery_journal'):
             delivery=record['delivery_journal'];path=arm/delivery['path']
             check(path.resolve().is_relative_to(arm.resolve()),'Unsafe native delivery receipt path')

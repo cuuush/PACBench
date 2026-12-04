@@ -149,6 +149,40 @@ def test_native_read_counter_distinguishes_verified_notice_from_dialogue(tmp_pat
     with pytest.raises(ValueError,match='artifact changed'):native_control_read_witness(source,1)
 
 
+@pytest.mark.parametrize('corrupt', ['dialogue-in-notice', 'invented-roster'])
+def test_source_audit_rechecks_historical_bodyless_notices_against_frozen_dialogue(tmp_path, corrupt):
+    from pacbench.document_audit import audit_sources
+    from pacbench.evidence_store import file_sha
+    from pacbench.workflows.delivery import prepare_sources
+
+    messages = rows()
+    schedule = prepare_sources(tmp_path, messages, 'America/New_York', membership_condition=CONDITION)
+    summary = {'ingestion_schedule':schedule, 'process_timezone':'America/New_York'}
+    assert len(schedule) == 3
+    assert audit_sources(tmp_path, messages, summary)[0] == []
+    release = tmp_path / 'sources' / schedule[-1]['id']
+    db = release / 'chat.db'
+    sidecar = release / 'chat.fixture.json'
+    fixture = json.loads(sidecar.read_text())
+    if corrupt == 'dialogue-in-notice':
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE message SET text='Invented dialogue' WHERE item_type=1")
+        fixture['artifact_sha256'][db.name] = file_sha(db)
+        error = 'membership control rows'
+    else:
+        fixture['threads']['neighbors']['history'][1]['participants'][-1] = 'Invented'
+        error = 'membership history'
+    sidecar.write_text(json.dumps(fixture))
+    source = release / 'source.json'
+    manifest = json.loads(source.read_text())
+    for path in (db, sidecar):
+        manifest['fixture_hashes'][path.name] = file_sha(path)
+    source.write_text(json.dumps(manifest))
+    schedule[-1]['source_manifest_sha256'] = file_sha(source)
+    with pytest.raises(ValueError, match=error):
+        audit_sources(tmp_path, messages, summary)
+
+
 def test_read_witness_binds_interleaved_joins_to_their_source_chats(tmp_path):
     from pacbench.imessage_fixture import native_control_read_witness
 

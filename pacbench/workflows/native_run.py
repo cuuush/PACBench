@@ -276,11 +276,10 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
             shutil.copyfile(source / 'evaluation-plan.json', output / 'evaluation-plan.json')
             shutil.copytree(source / 'evaluations', output / 'evaluations')
             report.update(evaluation_plan_hash=evaluation_plan['plan_hash'], evaluation_context=evaluation_plan['context'])
-        if public and evaluations:
-            from pacbench.corpus.evaluation import indexed_judge_evidence
-            evidence_index = indexed_judge_evidence(output, messages, resolved, evaluations,
-                evaluation_plan['context'], report['evidence_diagnostic_protocol'])
         if evaluations:
+            from pacbench.corpus.evaluation import evidence_for_checks
+            evidence_for_check = evidence_for_checks(output, messages, resolved, evaluations,
+                evaluation_plan['context'], report['evidence_diagnostic_protocol'])
             from pacbench.native_writes import index_checks
             checks_by_id = index_checks(evaluations)
             ordered_times = sorted(set(question_times), key=datetime.fromisoformat)
@@ -344,12 +343,6 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
             save(directory/'source-state.json',source_state(row['at'],ingested))
         def run_checkpoint_sequence():
             nonlocal interrupted, live_stopped
-            def evidence_for_check(row):
-                if public:
-                    return evidence_index[row['id']]
-                from pacbench.corpus.evaluation import judge_evidence
-                return judge_evidence(output, messages, resolved, row, evaluation_plan['context'],
-                                      diagnostic_version=report['evidence_diagnostic_protocol'])
             # The original combined judge can start at the CLI result while the
             # native gateway drains. Recovery still waits for its verified verdict.
             # Clocked arms defer possible recovery to their guarded judge. Independent

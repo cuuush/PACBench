@@ -431,7 +431,7 @@ def ready_prefix(output, report, messages):
 def resume(output, *, max_messages=4500, question_dir=None):
     from pacbench.providers import require_live_trials_ready
     require_live_trials_ready()
-    from pacbench.corpus.evaluation import judge_evidence, load_evaluations
+    from pacbench.corpus.evaluation import evidence_for_checks, load_evaluations
     from pacbench.gateway_client import (
         client_settings,
         load_driver,
@@ -564,12 +564,12 @@ def resume(output, *, max_messages=4500, question_dir=None):
         judge=ModelClient(key=key,model=driver.model_id,record_dir=output/'model-calls',
                           url=client_settings('pacbench-judge')[0]+'/chat/completions',
                           reasoning_effort=report.get('judge_generation_conditions',{}).get('reasoning_effort'))
-        def evidence_for_check(row):
-            return judge_evidence(output, messages, resolved, row, plan['context'], diagnostic_version=report.get('evidence_diagnostic_protocol', LEGACY_DIAGNOSTIC_VERSION))
+        evidence_for_check = evidence_for_checks(output, messages, resolved, checks,
+            plan['context'], report.get('evidence_diagnostic_protocol'))
         sequence=run_checks(checks,plan['context'],root,judge,','.join(policy['allowed_tools']),env,
                             question_dir=question_dir or output/'combined-questions',before_check=before_check,
                             provenance_version=report.get('provenance_version','source-provenance-v1'),
-                            evidence_by_id=evidence_for_check if report.get('evidence_diagnostic_protocol') else None,
+                            evidence_by_id=evidence_for_check,
                             diagnostic_version=report.get('evidence_diagnostic_protocol', LEGACY_DIAGNOSTIC_VERSION),
                             judge_protocol=report.get('judge_protocol', LEGACY_JUDGE_PROTOCOL))
         result.update(state=sequence['state'],checks=sequence['checks'],

@@ -234,6 +234,34 @@ def test_document_audit_accepts_utf8_smtp_and_rejects_changed_body(tmp_path):
     assert 'email body differs from source' in audit_ingestion(tmp_path,arm,rows,summary)
 
 
+def test_each_distinct_email_is_decoded_once_across_checkpoints(tmp_path, monkeypatch):
+    import email as smtp
+    from pacbench.document_audit import audit_sources
+
+    messages = [email(str(day), 'Ben', f'Coffee on day {day} — confirmed.', f'2026-10-0{day}T08:00:00+00:00')
+                for day in (1, 2, 3)]
+    schedule = prepare_sources(tmp_path, messages, 'UTC', observed_email_headers_only=True)
+    summary = {'ingestion_schedule':schedule, 'process_timezone':'UTC'}
+    decoded = []
+    def parse(wire):
+        decoded.append(wire)
+        return message_from_bytes(wire)
+    monkeypatch.setattr(smtp, 'message_from_bytes', parse)
+    assert audit_sources(tmp_path, messages, summary)[0] == []
+    assert len(decoded) == 3
+
+    path = tmp_path / 'sources' / schedule[-1]['id'] / 'mailbox.json'
+    mailbox = json.loads(path.read_text())
+    old = mailbox['messages'][0]
+    old['rfc822'] = old['rfc822'].replace('Coffee', 'Dinner')
+    mailbox['messages'][1]['folder'] = 'Sent'
+    path.write_text(json.dumps(mailbox))
+    decoded.clear()
+    errors, _ = audit_sources(tmp_path, messages, summary)
+    assert len(decoded) == 4
+    assert {'source fixture changed', 'email ownership folder mismatch', 'email body differs from source'} <= set(errors)
+
+
 def test_native_memcal_imap_reader_and_contacts_resolve_two_accounts(tmp_path):
     from pacbench.provider_versions import memcal_source
     repo=memcal_source(Path(__file__).resolve().parents[1])

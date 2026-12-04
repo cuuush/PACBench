@@ -105,19 +105,27 @@ def test_cognee_hung_worker_cannot_reuse_old_clean_markers(tmp_path):
             proc.wait()
 
 
-def test_index_equals_cited_frozen_evidence(tmp_path):
+@pytest.mark.parametrize('version', ['answer-visible-evidence-v1','answer-visible-evidence-v2'])
+def test_index_equals_cited_frozen_evidence(tmp_path, version):
+    from unittest.mock import patch
+    from pacbench.corpus import evaluation
     from pacbench.corpus.audit import open_prepared
-    from pacbench.corpus.evaluation import indexed_judge_evidence, judge_evidence
-    from pacbench.judging.grade import DIAGNOSTIC_VERSION
+    from pacbench.corpus.evaluation import evidence_for_checks, judge_evidence
     manifest = Path(__file__).resolve().parents[1] / 'datasets/pizza-week/week.json'
     with open_prepared(manifest, destination=tmp_path / 'prep') as p:
         context = p.evaluation_plan['context']
-        index = indexed_judge_evidence(p.root, p.messages, p.resolved, p.evaluations, context, DIAGNOSTIC_VERSION)
-        for row, contract, _ in p.evaluations:
+        assert evidence_for_checks(p.root, p.messages, p.resolved, p.evaluations, context, None) is None
+        with patch.object(evaluation, 'indexed_judge_evidence', wraps=evaluation.indexed_judge_evidence) as build:
+            evidence = evidence_for_checks(p.root, p.messages, p.resolved, p.evaluations, context, version)
+            build.assert_not_called()
+            with ThreadPoolExecutor(3) as pool:
+                actual = list(pool.map(evidence, (r for r, _, _ in p.evaluations)))
+            build.assert_called_once()
+        for found, (row, contract, _) in zip(actual, p.evaluations, strict=True):
             all_rows = judge_evidence(p.root, p.messages, p.resolved, row, context,
-                                      diagnostic_version=DIAGNOSTIC_VERSION)
+                                      diagnostic_version=version)
             cited = {key for claim in contract.claims for key in claim.evidence}
-            assert index[row['id']] == {key: all_rows[key] for key in cited if key in all_rows}
+            assert found == {key: all_rows[key] for key in cited if key in all_rows}
 
 
 def test_honcho_document_receipt_rejects_missing_or_reordered_chunks():

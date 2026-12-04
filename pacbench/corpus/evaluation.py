@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
+from functools import cache
 from pathlib import Path
+from threading import Lock
 from zoneinfo import ZoneInfo
 
 from pacbench.corpus.contract import (
@@ -148,6 +150,20 @@ def indexed_judge_evidence(root, messages, resolved, evaluations, context, versi
     return by_check
 
 
+def evidence_for_checks(root, messages, resolved, evaluations, context, version):
+    """Build the shared citation index when the first grade actually needs it."""
+    if version is None:
+        return None
+    lock = Lock()
+    @cache
+    def index():
+        return indexed_judge_evidence(root, messages, resolved, evaluations, context, version)
+    def lookup(row):
+        with lock:
+            return index()[row['id']]
+    return lookup
+
+
 def source_evidence(messages, diagnostic_version):
     if diagnostic_version == 'answer-visible-evidence-v1':
         return {m['source_id']: m['text'] for m in messages}
@@ -157,6 +173,7 @@ def source_evidence(messages, diagnostic_version):
 
 def freeze_evaluations(resolved, messages, target, model, root, *, resume=False, generate=None):
     rows,errors = [],[]
+    conditional = {r['id'] for r in resolved['checks'] if r.get('trigger') == 'clarification'}
     for check in resolved['checks']:
         path = root / 'evaluations' / check['id']
         available = contract_evidence(messages,resolved['checks'],check,resolved.get('evaluation_context','shared'))
@@ -198,7 +215,6 @@ def freeze_evaluations(resolved, messages, target, model, root, *, resume=False,
             save(root/'evaluation-errors.json',errors)
             continue
         policy = freeze_policy(contract, path / 'followup-plan.json')
-        conditional={r['id'] for r in resolved['checks'] if r.get('trigger')=='clarification'}
         requires=sorted(set(check.get('requires',[])) | {e.split(':',1)[1] for c in contract.claims for e in c.evidence
                          if e.startswith('assistant-user:') and e.split(':',1)[1] in conditional and e!='assistant-user:'+check['id']})
         rows.append({'id': check['id'], 'at': check['at'], 'contract_hash': contract.contract_hash,
@@ -222,6 +238,7 @@ def load_evaluations(root, messages, resolved, *, audit_review=None):
             [r['id'] for r in plan['checks']] != [r['id'] for r in resolved['checks']]):
         raise ValueError('evaluation plan differs from frozen spec')
     loaded = []
+    conditional = {r['id'] for r in resolved['checks'] if r.get('trigger') == 'clarification'}
     for row, spec in zip(plan['checks'], resolved['checks']):
         directory = root / 'evaluations' / row['id']
         c, document = load_contract_document(directory / 'contract.json')
@@ -240,7 +257,6 @@ def load_evaluations(root, messages, resolved, *, audit_review=None):
         visible = {m['source_id'] for m in evidence}
         if any(not c.evidence or any(e not in visible for e in c.evidence) for c in c.claims):
             raise ValueError('evaluation cites unavailable evidence')
-        conditional={r['id'] for r in resolved['checks'] if r.get('trigger')=='clarification'}
         requires=sorted(set(spec.get('requires',[])) | {e.split(':',1)[1] for claim in c.claims for e in claim.evidence
                          if e.startswith('assistant-user:') and e.split(':',1)[1] in conditional and e!='assistant-user:'+spec['id']})
         if row.get('requires',[])!=requires:raise ValueError('Conditional evidence dependency mismatch')

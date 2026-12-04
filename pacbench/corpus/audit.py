@@ -31,7 +31,7 @@ def audit_combined_contract_review(root, document, observations, check):
     )
     observations=review_observations(root,document,observations,check)
     claims = tuple(ContractClaim(c['id'], c['statement'], tuple(c['evidence'])) for c in document['claims'])
-    claim_prompt, question_prompt = contract_review_prompts(
+    review_inputs = dict(
         claims=claims, author_facts=tuple(check.get('facts', [])), dialogue=_dialogue(observations),
         question_at=check['at'], user_question=check['prompt'], test_intent=check.get('expect') or check['prompt'],review_version=document['authoring_version'])
     retry = ('\nThe previous response was not a valid JSON object. '
@@ -40,11 +40,9 @@ def audit_combined_contract_review(root, document, observations, check):
     try:
         prompt_format = receipt.get('prompt_format')
         if prompt_format is None and 'prompt_format' not in receipt:
-            expected = combined_review_prompt(claim_prompt, question_prompt)
+            expected = combined_review_prompt(*contract_review_prompts(**review_inputs))
         elif prompt_format == 'shared-context-v2':
-            expected = shared_context_review_prompt(
-                claims=claims, author_facts=tuple(check.get('facts', [])), dialogue=_dialogue(observations),
-                question_at=check['at'], user_question=check['prompt'], test_intent=check.get('expect') or check['prompt'],review_version=document['authoring_version'])
+            expected = shared_context_review_prompt(**review_inputs)
         else:
             raise ValueError('unknown combined review prompt format')
         path = receipt['model_call']

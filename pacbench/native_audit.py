@@ -4,12 +4,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sqlite3
 from pathlib import Path
 
 from pacbench import harness
 from pacbench.context_isolation import judge_question
 from pacbench.corpus.contract import load_contract
-from pacbench.corpus.evaluation import load_evaluations
+from pacbench.corpus.evaluation import evidence_for_checks, load_evaluations
 from pacbench.corpus.sources import load_bundle, messages_for
 from pacbench.judging.grade import (
     DIAGNOSTIC_VERSIONS,
@@ -107,9 +108,12 @@ def audit(root: Path, *, providers=None) -> dict:
             check(plan['plan_hash'] == summary['followup_plan_hash'], 'summary follow-up plan mismatch')
         spec = read(root / 'resolved-spec.json')
         evaluations = []
+        evidence_for_check = None
         if (root / 'evaluation-plan.json').exists():
             evaluation_plan, evaluations = load_evaluations(root, messages, spec)
             check(evaluation_plan['plan_hash'] == summary.get('evaluation_plan_hash'), 'evaluation plan summary mismatch')
+            evidence_for_check = evidence_for_checks(root, messages, spec, evaluations,
+                evaluation_plan['context'], summary.get('evidence_diagnostic_protocol'))
         if 'process_timezone' in summary:
             check(summary['process_timezone'] == spec.get('timezone', ''),
                   'process timezone differs from frozen scenario')
@@ -121,6 +125,7 @@ def audit(root: Path, *, providers=None) -> dict:
         if selected is not None:
             check(bool(selected) and selected<={r['provider'] for r in summary['results']},
                   'selected providers missing from run')
+        shared_sources = None
         for result in summary['results']:
             if selected is not None and result['provider'] not in selected:continue
             label = f"repeat-{result.get('repetition', '?')}/{result.get('provider', '?')}"
@@ -250,18 +255,19 @@ def audit(root: Path, *, providers=None) -> dict:
                                 c.get('name') in allowed and not source_read_blocked(
                                     c.get('name'),c.get('input',c.get('arguments',{})),rules) for c in data['tool_calls']),
                                 f'{label}: non-provider tool attempted in {path.relative_to(arm)}')
-                from .document_audit import audit_ingestion
-                try:errors.extend(f'{label}: {e}' for e in audit_ingestion(root,arm,messages,summary))
-                except (OSError,ValueError,KeyError,TypeError) as exc:
+                from .document_audit import audit_ingestion, audit_sources
+                try:
+                    if shared_sources is None:
+                        shared_sources = audit_sources(root, messages, summary)
+                    errors.extend(f'{label}: {e}' for e in audit_ingestion(root, arm, messages, summary,
+                                                                          sources=shared_sources))
+                except (OSError,ValueError,KeyError,TypeError,sqlite3.Error) as exc:
                     errors.append(f'{label}: ingestion audit {type(exc).__name__}')
                 if evaluations:
-                    from pacbench.corpus.evaluation import judge_evidence
-                    def evidence_for_check(row):
-                        return judge_evidence(root, messages, spec, row, evaluation_plan['context'], diagnostic_version=summary.get('evidence_diagnostic_protocol', LEGACY_DIAGNOSTIC_VERSION))
                     errors.extend(f'{label}: {e}' for e in audit_checks(
                         evaluations, evaluation_plan['context'], arm,
                         provenance_version=summary.get('provenance_version', 'source-provenance-v1'),
-                        evidence_by_id=evidence_for_check if summary.get('evidence_diagnostic_protocol') else None,
+                        evidence_by_id=evidence_for_check,
                         diagnostic_version=summary.get('evidence_diagnostic_protocol', LEGACY_DIAGNOSTIC_VERSION),
                         judge_protocol=summary.get('judge_protocol', LEGACY_JUDGE_PROTOCOL),
                         clock_context_protocol=clock_protocol,prompt_protocol=prompt_protocol))
@@ -390,13 +396,17 @@ def audit_checks(checks, context, root, *, provenance_version='source-provenance
                     check(not (directory/'grade.json').exists() and not (directory/'judgment.json').exists(),f"{row['id']}: excluded answer was judged")
                     advance(state,turn,directory,provenance_version)
                     continue
-            if judge_protocol != LEGACY_JUDGE_PROTOCOL and (directory/'judgment.json').exists():
+            verify_attempts = judge_protocol != LEGACY_JUDGE_PROTOCOL and (directory/'judgment.json').exists()
+            if verify_attempts or item['state'] == 'diagnostic':
                 claim_objects = tuple(Claim(c.id, c.statement, c.evidence) for c in contract.claims)
-                inputs = diagnostic_inputs(turn, contract, evidence_by_id(row) if callable(evidence_by_id) else evidence_by_id, diagnostic_version=diagnostic_version) if evidence_by_id is not None else None
+                sources = evidence_by_id(row) if callable(evidence_by_id) else evidence_by_id
+                frozen_inputs = (diagnostic_inputs(turn, contract, sources, diagnostic_version=diagnostic_version)
+                                 if evidence_by_id is not None else None)
+            if verify_attempts:
                 audit_native_judge_attempts(directory/'judgment.json', question=judge_question(turn), answer=turn.answer,
                     claims=claim_objects, judge_protocol=judge_protocol, conversation=state['history'],
                     assess_recovery=row.get('kind') != 'behavior', assess_interaction='session' in row or row.get('kind') == 'behavior',
-                    diagnostic_inputs=inputs, diagnostic_version=diagnostic_version)
+                    diagnostic_inputs=frozen_inputs, diagnostic_version=diagnostic_version)
             if item['state']!='diagnostic':
                 check(bool(item.get('reason')) and item.get('verdict') in (None,'fail'),f"{row['id']}: unexplained ungraded turn")
                 if not turn.returncode and not turn.policy_blocks and turn.answer.strip() and turn.session_id:advance(state,turn,directory,provenance_version)
@@ -416,18 +426,19 @@ def audit_checks(checks, context, root, *, provenance_version='source-provenance
             if 'diagnostic_protocol' in judgment or 'evidence_diagnostic' in grade:
                 inputs = judgment.get('diagnostic_inputs', {})
                 check(diagnostic_version in DIAGNOSTIC_VERSIONS and judgment.get('diagnostic_protocol') == diagnostic_version, f"{row['id']}: unsupported diagnostic protocol")
-                claim_objects = tuple(Claim(c.id, c.statement, c.evidence) for c in contract.claims)
                 expected_prompt = judge_prompt(judge_question(turn), turn.answer, claim_objects, conversation=state['history'],
                     assess_recovery=row.get('kind') != 'behavior', assess_interaction='session' in row or row.get('kind') == 'behavior',
                     diagnostic_inputs=inputs, diagnostic_version=diagnostic_version, judge_protocol=judge_protocol)
                 check(judgment.get('prompt') == expected_prompt + judgment.get('prompt_suffix', ''), f"{row['id']}: diagnostic judge prompt mismatch")
                 check(grade.get('evidence_diagnostic') == validate_diagnostic(response.get('evidence_diagnostic'), claim_objects, turn.answer, inputs, diagnostic_version), f"{row['id']}: diagnostic differs from judge")
-                expected_inputs = diagnostic_inputs(turn, contract, {x['id']: x['text'] for x in inputs.get('source_evidence', [])}, diagnostic_version=diagnostic_version)
-                if evidence_by_id is not None:
-                    actual_sources = evidence_by_id(row) if callable(evidence_by_id) else evidence_by_id
-                    check(inputs == diagnostic_inputs(turn, contract, actual_sources, diagnostic_version=diagnostic_version), f"{row['id']}: diagnostic differs from frozen evidence")
+                expected_inputs = frozen_inputs
+                if frozen_inputs is None:
+                    expected_inputs = diagnostic_inputs(turn, contract, {x['id']: x['text'] for x in inputs.get('source_evidence', [])}, diagnostic_version=diagnostic_version)
+                else:
+                    check(inputs == frozen_inputs, f"{row['id']}: diagnostic differs from frozen evidence")
+                cited = {e for c in contract.claims for e in c.evidence}
                 check(inputs.get('answer_visible') == expected_inputs['answer_visible'] and
-                    all(x.get('id') in {e for c in contract.claims for e in c.evidence} for x in inputs.get('source_evidence', [])),
+                    all(x.get('id') in cited for x in inputs.get('source_evidence', [])),
                     f"{row['id']}: diagnostic evidence scope mismatch")
             check(judgment['claims']==[{'id':c.id,'description':c.statement,'evidence':list(c.evidence)} for c in contract.claims],f"{row['id']}: judge received different criteria")
             check(item['verdict']==('pass' if all(c['verdict']=='correct' for c in grade['claims']) else 'fail'),f"{row['id']}: pass/fail mismatch")
@@ -438,7 +449,7 @@ def audit_checks(checks, context, root, *, provenance_version='source-provenance
                 errors.extend(f"{row['id']}: {e}" for e in audit_followups(contract=contract,plan=policy,
                     initial_turn=turn,initial_grade=grade,output=directory/'followups',previous_turn=state['previous'],
                     conversation=state['history'],inherited_path=state['path'],provenance_version=provenance_version,
-                    evidence_by_id=(evidence_by_id(row) if callable(evidence_by_id) else evidence_by_id), diagnostic_version=diagnostic_version, judge_protocol=judge_protocol, clock_context_protocol=clock_context_protocol, prompt_protocol=prompt_protocol,
+                    evidence_by_id=sources, diagnostic_version=diagnostic_version, judge_protocol=judge_protocol, clock_context_protocol=clock_context_protocol, prompt_protocol=prompt_protocol,
                     provider_name=report.get('provider_name',root.name),strict_memory=report.get('strict_memory_protocol')=='strict-memory-only-v1'))
                 recovery=read(directory/'followups/recovery.json')
                 check(item['recovery']['score']==recovery['score'] and item['recovery']['attempts']==recovery['attempts'] and

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import time
@@ -66,23 +67,25 @@ def start(root, env, model, base, key):
         if shutdown is not None:
             return dict(shutdown)
         began = time.monotonic()
-        forced = False
         if process.poll() is None:
             process.terminate()
             try:
                 process.wait(timeout=30)
             except subprocess.TimeoutExpired:
-                forced = True
                 process.kill()
                 process.wait(timeout=5)
-        segment = log_path.read_bytes()[log_offset:]
-        shutdown = {'pid': process.pid, 'returncode': process.returncode,
-                    'forced_kill': forced, 'wall_s': time.monotonic() - began,
+        with log_path.open('rb') as log:
+            log.seek(log_offset)
+            segment = log.read()
+        observed = {'pid': process.pid, 'returncode': process.returncode,
+                    'forced_kill': process.returncode == -signal.SIGKILL, 'wall_s': time.monotonic() - began,
                     'native_shutdown_complete': (b'Application shutdown complete.' in segment and
                         f'Finished server process [{process.pid}]'.encode() in segment),
                     'log_slice': {'path': str(log_path), 'offset': log_offset, 'length': len(segment),
                                   'sha256': hashlib.sha256(segment).hexdigest()}}
-        save(root / 'native-service-stop.json', shutdown)
+        save(root / 'native-service-stop.json', observed)
+        shutdown = observed
+        atexit.unregister(stop)
         return dict(shutdown)
 
     atexit.register(stop)

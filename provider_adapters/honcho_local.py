@@ -167,6 +167,31 @@ def child_environment(inherited, env, overrides, model):
             child.pop('DERIVER_MODEL_CONFIG__THINKING_EFFORT', None)
     return child
 
+def _stop_database(docker, docker_env, owned_container_id, dbdir, label_root):
+    """Verify the original database mount and read its terminal Docker exit event."""
+    def run_docker(*args):
+        return subprocess.run([*docker, *args], env=docker_env, capture_output=True, text=True, timeout=30)
+
+    checked = run_docker('inspect', owned_container_id)
+    if checked.returncode == 0:
+        row, = json.loads(checked.stdout)
+        if (row['Id'] != owned_container_id or row['Config']['Labels'].get('pacbench.import-root') != label_root
+                or not any(m['Type']=='bind' and m['Source']==str(dbdir.resolve())
+                           and m['Destination']=='/var/lib/postgresql/data' for m in row['Mounts'])):
+            raise RuntimeError('Honcho database ownership changed before shutdown')
+        run_docker('stop', owned_container_id).check_returncode()
+    elif checked.stderr.strip() not in (f'Error: No such object: {owned_container_id}',
+                                        f'Error: No such container: {owned_container_id}'):
+        checked.check_returncode()
+    # --rm removes inspect state. Docker retains the actual exit code in its die event.
+    events = run_docker('events', '--since=1', f'--until={time.time():.6f}',
+                        '--filter', 'container='+owned_container_id, '--filter', 'event=die',
+                        '--format', '{{.Actor.Attributes.exitCode}}')
+    events.check_returncode()
+    code = events.stdout.strip()
+    return int(code) if code.isdigit() else None
+
+
 def start(root,env,model,base,key,*,resume=False,simulated_at=None,checkpoint=None,daily_documents=False,
           register_stop=None):
     check_operator_condition(root)
@@ -207,6 +232,7 @@ def start(root,env,model,base,key,*,resume=False,simulated_at=None,checkpoint=No
         clock_args = docker_clock_args(clock)
     docker=['docker','--host=unix:///var/run/docker.sock']
     docker_env={k:v for k,v in os.environ.items() if k not in {'DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'}}
+    label_root = os.environ.get('PACBENCH_IMPORT_ROOT', str(root.resolve()))
     if clock:
         # The image normally starts as root and drops privileges. Preloading
         # before that drop creates root-owned libfaketime semaphores. Initialize
@@ -218,7 +244,7 @@ def start(root,env,model,base,key,*,resume=False,simulated_at=None,checkpoint=No
             env=docker_env,capture_output=True,text=True,timeout=60)
         if owned.returncode:raise RuntimeError('Cannot initialize isolated PostgreSQL directory ownership')
     proc=subprocess.run([*docker,'run','--rm','-d','--name',name,
-        '--label','pacbench.import-root='+os.environ.get('PACBENCH_IMPORT_ROOT',str(root.resolve())),
+        '--label','pacbench.import-root='+label_root,
         '-p',f'127.0.0.1:{db_port}:5432','-e','POSTGRES_PASSWORD=postgres',
         '-v',f'{dbdir}:/var/lib/postgresql/data',
         *clock_args,
@@ -227,22 +253,29 @@ def start(root,env,model,base,key,*,resume=False,simulated_at=None,checkpoint=No
         env=docker_env,capture_output=True,text=True,timeout=60)
     owned_container_id=proc.stdout.strip() if proc.returncode == 0 else None
     processes=[]
+    shutdown = None
     def stop():
+        nonlocal shutdown
+        if shutdown is not None:
+            return shutdown
         for p in processes:
             if p.poll() is None:
                 p.terminate()
                 try:p.wait(timeout=15)
                 except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
+        db_code = None
         if owned_container_id:
-            checked=subprocess.run([*docker,'inspect',owned_container_id],env=docker_env,
-                capture_output=True,text=True,timeout=10)
-            if checked.returncode == 0:
-                rows=json.loads(checked.stdout)
-                if (len(rows)==1 and rows[0].get('Id')==owned_container_id and
-                    rows[0].get('Config',{}).get('Labels',{}).get('pacbench.import-root')==os.environ.get('PACBENCH_IMPORT_ROOT',str(root.resolve())) and
-                    any(m.get('Type')=='bind' and m.get('Source')==str(dbdir.resolve())
-                        for m in rows[0].get('Mounts',[]))):
-                    subprocess.run([*docker,'stop',owned_container_id],env=docker_env,capture_output=True,timeout=30)
+            db_code = _stop_database(docker, docker_env, owned_container_id, dbdir, label_root)
+        codes = [p.returncode for p in processes]
+        observed = {'container_id': owned_container_id, 'database_exit_code': db_code,
+                    'process_returncodes': codes, 'process_stopped': True,
+                    'forced_kill': -9 in codes or db_code == 137,
+                    'native_shutdown_complete': all(c in (0, -15) for c in codes) and
+                                                (not owned_container_id or db_code == 0)}
+        save(root/'native-service-stop.json', observed)
+        shutdown = observed
+        atexit.unregister(stop)
+        return shutdown
     if register_stop is None:
         atexit.register(stop)
     else:
@@ -250,7 +283,7 @@ def start(root,env,model,base,key,*,resume=False,simulated_at=None,checkpoint=No
     if proc.returncode == 0:
         save(root/'native-container-ownership.json',{'container_id':proc.stdout.strip(),
             'run_root':str(root.resolve()),'data_bind_mount':str(dbdir.resolve()),
-            'label_root':os.environ.get('PACBENCH_IMPORT_ROOT',str(root.resolve())),
+            'label_root':label_root,
             'preserve_data_on_stop':True})
     if proc.returncode:raise RuntimeError('Honcho local database startup failed: '+proc.stderr)
     document = previous.get('source_layout') == 'document' if resume else env.get('PACBENCH_HONCHO_SOURCE') == 'document'

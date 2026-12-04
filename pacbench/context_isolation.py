@@ -13,11 +13,14 @@ import stat
 import tempfile
 from pathlib import Path
 
-from pacbench.evidence_store import save
+from pacbench.evidence_store import new_private_file, save
 
 VERSION = 'empty-recall-workspace-v1'
 SNAPSHOT_VERSION = 'empty-recall-workspace-v2'
 SNAPSHOT_SOURCE = 'native Hermes saved system prompt, privately archived at turn completion'
+
+# Only the creating process owns scratch space. Retained receipts are audit evidence.
+_workspaces: dict[tuple[int, Path], dict[Path, int]] = {}
 
 def _snapshot_path(home: Path, session_id: str, prompt_hash: str) -> Path:
     if not re.fullmatch(r'[0-9a-f]{64}', prompt_hash):
@@ -89,15 +92,59 @@ def workspace_for(home: Path) -> Path:
     if not outside_project(workspace):
         shutil.rmtree(workspace)
         raise RuntimeError('Temporary recall workspace must be outside every Git project')
-    save(receipt, {'version': VERSION, 'workspace': str(workspace),
-                   'memory_hooks': 'native; not disabled', 'initial_files': []})
-    def cleanup():
-        from .process_cleanup import cleanup_run_processes
-        records = cleanup_run_processes(workspace)
-        save(home.parent / 'recall-workspace-cleanup.json', records)
-        shutil.rmtree(workspace, ignore_errors=True)
-    atexit.register(cleanup)
+    fd = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        data = {'version': VERSION, 'workspace': str(workspace),
+                'memory_hooks': 'native; not disabled', 'initial_files': []}
+        new_private_file(receipt, [(json.dumps(data, indent=2, ensure_ascii=False) + '\n').encode()])
+    except BaseException as exc:
+        os.close(fd)
+        workspace.rmdir()
+        if isinstance(exc, FileExistsError):
+            return workspace_for(home)
+        raise
+    _workspaces.setdefault((os.getpid(), receipt.parent.resolve()), {})[workspace] = fd
     return workspace
+
+
+def cleanup_arm_processes(root: Path, *, workspace_only=False) -> list[dict]:
+    """Close the arm and its external recall directories in one process inventory."""
+    from .process_cleanup import cleanup_run_processes
+
+    key = (os.getpid(), root.resolve())
+    owned = _workspaces.get(key)
+    if not owned:
+        return [] if workspace_only else cleanup_run_processes(root)
+
+    def verify(path, fd):
+        if not os.path.samestat(path.lstat(), os.fstat(fd)):
+            raise RuntimeError('Run-owned recall directory was replaced')
+
+    for path, fd in owned.items():
+        verify(path, fd)
+    directories = tuple(owned) if workspace_only else (root, *owned)
+    records = cleanup_run_processes(root, directories=directories)
+    workspace_records = [r for r in records if any(Path(r['cwd']).is_relative_to(p) for p in owned)]
+    save(root / 'recall-workspace-cleanup.json', workspace_records)
+    if all(r['process_stopped'] for r in workspace_records):
+        for path, fd in list(owned.items()):
+            verify(path, fd)
+            shutil.rmtree(path)
+            os.close(owned.pop(path))
+        del _workspaces[key]
+    return records
+
+
+@atexit.register
+def _cleanup_remaining_workspaces():
+    for pid, root in tuple(_workspaces):
+        if pid == os.getpid():
+            try:
+                cleanup_arm_processes(root, workspace_only=True)
+            except Exception:
+                import traceback
+                traceback.print_exc()
 
 
 def actual_context(home: Path, session_id: str | None, workspace: Path,

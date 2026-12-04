@@ -193,16 +193,11 @@ def _verify_native_exit(content, pid, endpoint):
 
 
 def _wait_for_server_exit(pid, deadline):
-    import select
+    from pacbench.process_cleanup import identity, wait_for_exit
 
-    try:
-        with os.fdopen(os.pidfd_open(pid), 'rb', buffering=0) as process:
-            poll = select.poll()
-            poll.register(process, select.POLLIN)
-            if not poll.poll(max(0, (deadline - time.monotonic()) * 1000)):
-                raise TimeoutError('Hindsight native process did not exit before the shutdown deadline')
-    except ProcessLookupError:
-        pass
+    row = identity(pid)
+    if row and not wait_for_exit(row, deadline):
+        raise TimeoutError('Hindsight native process did not exit before the shutdown deadline')
 
 
 def shutdown_recovery_evidence(root):

@@ -136,6 +136,7 @@ def start(root, env, model, base, key):
         if receipt is None:
             receipt = stop_server(process, log_path, start_offset,
                                   idle_timeout=int(child['COGNEE_IMPROVE_SUBMIT_TIMEOUT']))
+            atexit.unregister(stop)
         return receipt
 
     atexit.register(stop)

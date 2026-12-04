@@ -70,6 +70,9 @@ def test_cost_stop_invokes_only_the_failed_arms_native_shutdown(tmp_path, monkey
 
 
 def test_inventory_shuts_down_each_owned_backend_before_starting_the_next(tmp_path,monkeypatch):
+    import atexit
+    import json
+    from unittest.mock import Mock
     from pacbench.workflows import native_run as native_pilot
     from pacbench import providers as live_trials
     monkeypatch.setattr(live_trials, 'require_live_trials_ready', lambda: None)
@@ -77,6 +80,11 @@ def test_inventory_shuts_down_each_owned_backend_before_starting_the_next(tmp_pa
     monkeypatch.setattr(provider_setup,'provision',lambda root,provider,*a,**kw:events.append(('start',provider)) or {})
     monkeypatch.setattr(provider_setup,'probe',lambda *a,**kw:{'available':True,'tools':[]})
     monkeypatch.setattr(provider_setup,'stop_arm_model_work',lambda root:events.append(('stop',root.name)))
+    unregister = Mock(wraps=atexit.unregister)
+    monkeypatch.setattr(atexit, 'unregister', unregister)
     report=native_pilot.run(None,tmp_path/'matrix',providers=['memcal','honcho'])
     assert report['state']=='inventory'
     assert events==[('start','memcal'),('stop','memcal'),('start','honcho'),('stop','honcho')]
+    assert json.loads((tmp_path/'matrix/post-run-process-cleanup.json').read_text()) == []
+    unregister.assert_called_once()
+    assert unregister.call_args.args[0].args == (tmp_path/'matrix',)

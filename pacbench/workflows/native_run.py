@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 from contextvars import copy_context
 from copy import deepcopy
+from functools import partial
 from threading import Lock
 import json
 import os
@@ -173,12 +174,6 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
     output.mkdir(parents=True, exist_ok=False)
     stop_file = Path(os.environ.get('PACBENCH_STOP_FILE') or output / 'STOP').resolve()
     question_dir=(question_dir or output/'combined-questions').resolve()
-    # Registered first, so native server shutdown hooks run before this final
-    # fallback for CLI grandchildren left behind by timed-out provider tools.
-    import atexit
-
-    from pacbench.process_cleanup import cleanup_run_processes
-    atexit.register(cleanup_run_processes, output)
     results = []
     summary_lock = Lock()
     selected_order = {provider: index for index, provider in enumerate(selected)}
@@ -606,6 +601,10 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
     published = {}
     workers = len(selected) if source and inference_route == 'openrouter' else 1
     report['provider_workers'] = workers
+    # Register before native hooks so they run first on an exceptional exit.
+    import atexit
+    from pacbench.process_cleanup import cleanup_run_processes
+    final_cleanup = atexit.register(partial(cleanup_run_processes, output))
     for repetition in range(1, repetitions + 1):
         if workers == 1:
             for provider in selected:
@@ -620,9 +619,13 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
                     job.result()
         if interrupted or live_stopped:
             break
+    leftovers = final_cleanup()
+    if all(row['process_stopped'] for row in leftovers):
+        atexit.unregister(final_cleanup)
     report["state"] = ("diagnostic" if all(r["state"] == "diagnostic" for r in results)
                        else "incomplete") if source else "inventory"
-    if live_stopped:
+    if live_stopped or any(not row['process_stopped'] or row['signal'].startswith('SIGKILL')
+                           for row in leftovers):
         report['state'] = 'incomplete'
     if interrupted:
         report.update(state='interrupted', interruption='operator stop requested')

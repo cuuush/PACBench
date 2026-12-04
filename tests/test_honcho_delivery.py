@@ -12,6 +12,51 @@ import pytest
 from provider_adapters import document_connector as connector
 
 
+@pytest.mark.parametrize('case,expected', [('clean',0), ('killed',137), ('missing-event',None),
+                                          ('foreign-mount','ownership'), ('inspect-error','inspect')])
+def test_database_close_checks_ownership_and_engine_exit(tmp_path, monkeypatch, case, expected):
+    from provider_adapters import honcho_local
+
+    commands = []
+    def docker(args, **kwargs):
+        operation = args[1]
+        commands.append(operation)
+        row = {'Id':'id', 'Config':{'Labels':{'pacbench.import-root':str(tmp_path)}},
+               'Mounts':[{'Type':'bind', 'Source':str(tmp_path/'honcho-db'),
+                          'Destination':'/foreign' if case=='foreign-mount' else '/var/lib/postgresql/data'}]}
+        if operation == 'inspect':
+            return subprocess.CompletedProcess(args, int(case=='inspect-error'), json.dumps([row]), 'daemon error')
+        output = {'clean':'0', 'killed':'137', 'missing-event':''}.get(case, '')
+        return subprocess.CompletedProcess(args, 0, output if operation=='events' else 'id', '')
+    monkeypatch.setattr(honcho_local.subprocess,'run',docker)
+    args = ['docker'], {}, 'id', tmp_path/'honcho-db', str(tmp_path)
+    if expected in ('ownership', 'inspect'):
+        with pytest.raises(RuntimeError if expected=='ownership' else subprocess.CalledProcessError):
+            honcho_local._stop_database(*args)
+        assert commands == ['inspect']
+    else:
+        assert honcho_local._stop_database(*args) == expected
+        assert commands == ['inspect','stop','events']
+
+
+def test_native_setup_failure_keeps_honcho_shutdown_reachable(tmp_path, monkeypatch):
+    import atexit
+    from pacbench.providers import provision
+    from provider_adapters import honcho_local
+
+    stopped = []
+    monkeypatch.setattr(atexit, 'register', lambda fn: fn)
+    def fail_after_database(*args, register_stop, **kwargs):
+        register_stop(lambda: stopped.append(True))
+        raise RuntimeError('migration failed')
+    monkeypatch.setattr(honcho_local, 'start', fail_after_database)
+    arm = provision._NativeArm(tmp_path, 'id', 'model', {}, 'url', 'token', 'token', 'openrouter', False)
+    with pytest.raises(RuntimeError, match='migration failed'):
+        provision._start_native_service(arm, 'honcho', None, None)
+    assert provision.stop_arm_model_work(tmp_path)['native_hook'] == 'returned'
+    assert stopped == [True]
+
+
 def messages(count):
     return [SimpleNamespace(peer_id='Riley',content=f'Message {i}',
         created_at=datetime(2026,10,19,12,0,tzinfo=timezone.utc),

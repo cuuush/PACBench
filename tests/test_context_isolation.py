@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -46,6 +47,84 @@ def test_actual_prompt_requires_native_evidence(tmp_path):
     assert actual_context(home, 'native-session', workspace)['state'] == 'pass'
     assert actual_context(home, 'different-session', workspace)['state'] == 'fail'
     assert workspace_for(home) == workspace
+
+
+def test_concurrent_turns_share_one_workspace_and_remain_auditable_after_shutdown(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from pacbench.providers.provision import stop_arm_model_work
+
+    home = tmp_path / 'arm/hermes-home'
+    with ThreadPoolExecutor(max_workers=8) as turns:
+        paths = list(turns.map(workspace_for, [home] * 8))
+    workspace, = set(paths)
+    native_prompt(home, workspace, 'Original native prompt')
+    captured = actual_context(home, 'native-session', workspace, capture=True)
+    with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], cwd=workspace) as owned:
+        assert stop_arm_model_work(home.parent)['cleanup_complete']
+        assert owned.poll() is not None
+        records = json.loads((home.parent / 'recall-workspace-cleanup.json').read_text())
+        assert [(r['pid'], r['process_stopped']) for r in records] == [(owned.pid, True)]
+    assert not workspace.exists()
+    assert actual_context(home, 'native-session', workspace, receipt_version=captured['version'],
+                          prompt_hash=captured['system_prompt_sha256']) == captured
+
+
+def test_retained_receipt_does_not_grant_ownership_of_another_workspace(tmp_path):
+    from pacbench.providers.provision import stop_arm_model_work
+
+    original, copy = tmp_path / 'original', tmp_path / 'copy'
+    workspace = workspace_for(original / 'hermes-home')
+    copy.mkdir()
+    (copy / 'recall-workspace.json').write_bytes((original / 'recall-workspace.json').read_bytes())
+    assert workspace_for(copy / 'hermes-home') == workspace
+    try:
+        assert stop_arm_model_work(copy)['cleanup_complete']
+        assert workspace.exists()
+        assert not (copy / 'recall-workspace-cleanup.json').exists()
+    finally:
+        stop_arm_model_work(original)
+
+
+def test_replaced_recall_directory_is_never_cleaned(tmp_path):
+    from pacbench.providers.provision import stop_arm_model_work
+
+    workspace = workspace_for(tmp_path / 'hermes-home')
+    original = workspace.with_suffix('.original')
+    workspace.rename(original)
+    try:
+        workspace.mkdir()
+        with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], cwd=workspace) as unrelated:
+            try:
+                with pytest.raises(RuntimeError, match='shutdown incomplete'):
+                    stop_arm_model_work(tmp_path)
+                assert unrelated.poll() is None and workspace.is_dir()
+            finally:
+                unrelated.terminate()
+    finally:
+        workspace.rmdir()
+        original.rename(workspace)
+        stop_arm_model_work(tmp_path)
+
+
+def test_forced_workspace_cleanup_cannot_be_retried_into_a_clean_write(tmp_path, monkeypatch):
+    from functools import partial
+    from pacbench import process_cleanup
+    from pacbench.providers.provision import UnverifiedShutdown, stop_arm_model_work
+
+    monkeypatch.setattr(process_cleanup, 'cleanup_run_processes',
+                        partial(process_cleanup.cleanup_run_processes, grace_s=.1))
+    workspace = workspace_for(tmp_path / 'hermes-home')
+    worker = 'import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); print("ready", flush=True); signal.pause()'
+    with subprocess.Popen([sys.executable, '-c', worker], cwd=workspace, stdout=subprocess.PIPE) as owned:
+        try:
+            assert owned.stdout.readline() == b'ready\n'
+            for _ in range(2):
+                with pytest.raises(UnverifiedShutdown):
+                    stop_arm_model_work(tmp_path)
+                assert not json.loads((tmp_path / 'shutdown-observation.json').read_text())['cleanup_complete']
+            assert owned.poll() is not None
+        finally:
+            owned.kill()
 
 
 def test_shared_session_can_audit_its_original_native_prompt_revision(tmp_path):

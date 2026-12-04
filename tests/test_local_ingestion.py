@@ -101,6 +101,53 @@ def test_completed_run_cleanup_stops_only_its_owned_child(tmp_path):
             child.wait(timeout=2)
 
 
+def test_cleanup_accounts_for_a_child_created_by_a_shutdown_handler(tmp_path):
+    import os
+    import signal
+    from pacbench.process_cleanup import cleanup_run_processes
+
+    pid_file = tmp_path / 'handler-child'
+    script = """
+import os, signal
+from pathlib import Path
+def stop(*_):
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    pid = os.fork()
+    if pid:
+        Path('handler-child').write_text(str(pid))
+        os._exit(0)
+    signal.pause()
+signal.signal(signal.SIGTERM, stop)
+print('ready', flush=True)
+signal.pause()
+"""
+    with subprocess.Popen([sys.executable, '-c', script], cwd=tmp_path, stdout=subprocess.PIPE) as parent:
+        try:
+            assert parent.stdout.readline() == b'ready\n'
+            records = cleanup_run_processes(tmp_path)
+            assert {row['pid'] for row in records} == {parent.pid, int(pid_file.read_text())}
+            assert all(row['process_stopped'] and row['signal'] == 'SIGTERM' for row in records)
+        finally:
+            parent.kill()
+            if pid_file.exists():
+                child = int(pid_file.read_text())
+                try:
+                    if os.readlink(f'/proc/{child}/cwd') == str(tmp_path):
+                        os.kill(child, signal.SIGKILL)
+                except FileNotFoundError:
+                    pass
+
+
+def test_cleanup_preserves_the_operator_running_inside_the_trial_directory(tmp_path):
+    import os
+
+    check = ('from pathlib import Path; from pacbench.process_cleanup import cleanup_run_processes; '
+             'assert cleanup_run_processes(Path.cwd()) == []')
+    operator = 'import subprocess, sys; subprocess.run([sys.executable, "-c", sys.argv[1]], check=True)'
+    subprocess.run([sys.executable, '-c', operator, check], cwd=tmp_path, timeout=10, check=True,
+                   env={**os.environ, 'PYTHONPATH':str(harness.REPO)})
+
+
 @pytest.mark.parametrize('dreaming_field',['dreaming_status','dreamingStatus',None])
 def test_supermemory_ingestion_waits_for_memory_and_uses_native_namespace(tmp_path,monkeypatch,dreaming_field):
     from provider_adapters.document_connector import supermemory

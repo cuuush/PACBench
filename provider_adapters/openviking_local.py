@@ -3,6 +3,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import signal
 import socket
 import subprocess
 import time
@@ -37,9 +38,8 @@ def start(root,env,model,base,key):
     with socket.socket() as s:
         s.bind(('127.0.0.1',0));port=s.getsockname()[1]
     cfg=plan_config(root,model,base,key,port=port)
-    save(root/'import-condition.json',{'condition':'luna-budget-serial-v1' if 'max_concurrent' in cfg['vlm'] else 'native-defaults',
-        'vlm_max_concurrent':cfg['vlm'].get('max_concurrent',32),
-        'comparison_caveat':'Explicit budget-limited serial API condition; compare separately from native default concurrency' if 'max_concurrent' in cfg['vlm'] else 'Native default concurrency'})
+    save(root/'import-condition.json',{'condition':'native-defaults', 'vlm_max_concurrent':32,
+                                      'comparison_caveat':'Native default concurrency'})
     path=root/'ov.conf';save(path,cfg);os.chmod(path,0o600)
     endpoint=f'http://127.0.0.1:{port}'
     env.update(OPENVIKING_ENDPOINT=endpoint,OPENVIKING_CONFIG_FILE=str(path.resolve()),
@@ -50,11 +50,23 @@ def start(root,env,model,base,key):
     process=subprocess.Popen([str(binary),'--config',str(path.resolve())],
         env={**os.environ,**env},cwd=root,stdout=log,stderr=log)
     log.close()
+    requested_stop = False
     def stop():
+        nonlocal requested_stop
         if process.poll() is None:
             process.terminate()
-            try:process.wait(timeout=15)
-            except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
+            requested_stop = True
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        atexit.unregister(stop)
+        # The pinned launcher unwinds Uvicorn's replayed SIGTERM via SystemExit(128 + signal).
+        code = process.returncode
+        return {'pid': process.pid, 'returncode': code,
+                'expected_exit': code == 0 or (requested_stop and code in (-signal.SIGTERM, 128 + signal.SIGTERM)),
+                'forced_kill': code == -signal.SIGKILL}
     atexit.register(stop)
     deadline=time.monotonic()+120
     health=None

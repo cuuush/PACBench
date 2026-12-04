@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import signal
 import subprocess
 import time
@@ -13,45 +14,89 @@ from pathlib import Path
 from pacbench.evidence_store import save
 
 
-def cleanup_run_processes(root: Path, grace_s: float = 3) -> list[dict]:
-    """Linux fallback after native shutdown hooks; never inspect process credentials.
+def wait_for_exit(row, deadline):
+    """Wait on the original process without reaping a caller's subprocess."""
+    if not alive(row):
+        return True
+    try:
+        with os.fdopen(os.pidfd_open(row['pid']), 'rb', buffering=0) as process:
+            if not alive(row):
+                return True
+            poll = select.poll()
+            poll.register(process, select.POLLIN)
+            poll.poll(max(0, deadline - time.monotonic()) * 1000)
+    except ProcessLookupError:
+        return True
+    except (AttributeError, OSError):  # Kernels without usable pidfds.
+        while alive(row) and (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(.05, remaining))
+    return not alive(row)
 
-    Some native CLIs leave grandchildren after a query timeout. Match the private
-    run directory, not an executable name that could belong to unrelated work.
-    """
-    root = root.resolve()
-    records = []
-    proc = Path('/proc')
-    if not proc.exists():
+
+def cleanup_run_processes(root: Path, grace_s: float = 3, *, directories=None) -> list[dict]:
+    """Stop leftover CLI workers in the specified run-owned working directories."""
+    roots = tuple(str(p.resolve()) for p in (directories or (root,)))
+    prefixes = tuple(p + os.sep for p in roots)
+
+    def owned_cwd(pid):
+        cwd = os.readlink(f'/proc/{pid}/cwd')
+        return cwd if cwd in roots or cwd.startswith(prefixes) else None
+
+    if not os.path.isdir('/proc'):
         save(root / 'post-run-process-cleanup.json', {'state': 'unsupported-platform'})
-        return records
-    for entry in proc.iterdir():
-        if not entry.name.isdigit() or int(entry.name) == os.getpid():
-            continue
+        raise RuntimeError('Cannot verify run-owned process shutdown without /proc')
+
+    def workers():
+        parents = None
+        skip = (1, os.getpid())
+        with os.scandir('/proc') as entries:
+            for entry in entries:
+                if not entry.name.isdecimal() or (pid := int(entry.name)) in skip:
+                    continue
+                try:
+                    cwd = owned_cwd(pid)
+                except (FileNotFoundError, PermissionError, ProcessLookupError):
+                    continue
+                if not cwd:
+                    continue
+                if parents is None:
+                    parents = ancestors()
+                if pid in parents or not (row := identity(pid)):
+                    continue
+                try:
+                    if owned_cwd(pid) == cwd:
+                        yield {'pid': pid, 'start_ticks': row['start_ticks'], 'cwd': cwd,
+                               'executable': os.readlink(f'/proc/{pid}/exe')}
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+
+    def signal_owned(row, sig):
         try:
-            cwd = Path(os.readlink(entry / 'cwd'))
-            if not cwd.is_relative_to(root):
-                continue
-            item = {'pid': int(entry.name), 'cwd': str(cwd),
-                    'executable': os.readlink(entry / 'exe')}
-            os.kill(item['pid'], signal.SIGTERM)
-            records.append(item)
-        except (OSError, ValueError):
-            continue
+            return owned_cwd(row['pid']) and send(row, sig)
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+
+    pending = list(workers())
+    records = []
     deadline = time.monotonic() + grace_s
-    while time.monotonic() < deadline:
-        if not any((proc / str(r['pid']) / 'cwd').exists() for r in records):
+    while pending:
+        for row in pending:
+            row['signal'] = 'SIGTERM' if signal_owned(row, signal.SIGTERM) else 'none'
+        for row in pending:
+            if wait_for_exit(row, deadline):
+                row['process_stopped'] = True
+                continue
+            if row['signal'] == 'SIGTERM' and signal_owned(row, signal.SIGKILL):
+                row['signal'] = 'SIGKILL after shutdown grace'
+            row['process_stopped'] = wait_for_exit(row, deadline + grace_s)
+        records.extend(pending)
+        if not all(row['process_stopped'] for row in pending):
             break
-        time.sleep(.05)
-    for item in records:
-        try:
-            cwd = Path(os.readlink(proc / str(item['pid']) / 'cwd'))
-            if cwd.is_relative_to(root):
-                os.kill(item['pid'], signal.SIGKILL)
-                item['signal'] = 'SIGKILL after shutdown grace'
-        except OSError:
-            pass
-        item.setdefault('signal', 'SIGTERM')
+        # SIGTERM handlers can spawn another child. Idle trials need only one scan.
+        pending = list(workers())
+        if time.monotonic() >= deadline:
+            records.extend({**row, 'signal': 'none', 'process_stopped': False} for row in pending)
+            break
     save(root / 'post-run-process-cleanup.json', records)
     return records
 

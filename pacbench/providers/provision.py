@@ -88,7 +88,7 @@ def stop_arm_model_work(root):
     """Keep independent native shutdown and fallback cleanup observations."""
     import sys
 
-    from pacbench.process_cleanup import cleanup_run_processes
+    from pacbench.context_isolation import cleanup_arm_processes
 
     stop = _ARM_SHUTDOWNS.pop(root.resolve(), None)
     prior = sys.exc_info()[1]
@@ -103,26 +103,39 @@ def stop_arm_model_work(root):
             record['native_hook'] = 'returned'
             if isinstance(proof, dict):
                 record['native_outcome'] = {key:proof[key] for key in (
-                    'state', 'native_shutdown_complete', 'forced_kill', 'returncode') if key in proof}
+                    'state', 'native_shutdown_complete', 'forced_kill', 'returncode', 'expected_exit',
+                    'process_stopped') if key in proof}
                 if proof.get('pid') is not None:
                     from pacbench.hermes_gateway import _live
                     record['native_outcome']['process_stopped'] = not _live(proof['pid'])
     except Exception as exc:
         record.update(native_hook='failed', native_error_type=type(exc).__name__)
     try:
-        cleaned = cleanup_run_processes(root)
-        record['fallback_cleanup'] = {'state':'returned', 'processes_signalled':len(cleaned)}
+        cleaned = cleanup_arm_processes(root)
+        record['fallback_cleanup'] = {'state':'returned',
+                                      'processes_signalled':sum(r['signal'] != 'none' for r in cleaned)}
+        if cleaned:
+            record['fallback_cleanup']['processes'] = cleaned
+        if any(r['signal'].startswith('SIGKILL') for r in cleaned):
+            record['fallback_cleanup']['forced_kill'] = True
+        if remaining := [r['pid'] for r in cleaned if not r['process_stopped']]:
+            record['fallback_cleanup']['remaining_processes'] = remaining
     except Exception as exc:
         record['fallback_cleanup'] = {'state':'failed', 'error_type':type(exc).__name__}
     outcome = record.get('native_outcome', {})
-    incomplete = (record['native_hook'] == 'failed' or record['fallback_cleanup']['state'] == 'failed'
+    fallback = record['fallback_cleanup']
+    forced = any(obs.get('forced_kill') for obs in [fallback, *record.get('earlier_cleanup', [])])
+    incomplete = (record['native_hook'] == 'failed' or fallback['state'] == 'failed'
+                  or forced or fallback.get('remaining_processes')
                   or outcome.get('native_shutdown_complete') is False or outcome.get('forced_kill') is True
-                  or outcome.get('process_stopped') is False or outcome.get('returncode', 0) not in (0, -15)
+                  or outcome.get('process_stopped') is False
+                  or not outcome.get('expected_exit', outcome.get('returncode', 0) in (0, -15))
                   or outcome.get('state') == 'cleanup-unverified')
     record['cleanup_complete'] = not incomplete
     save(receipt, record)
     if incomplete and prior is None:
-        if outcome.get('process_stopped') and record['fallback_cleanup']['state'] == 'returned':
+        stopped = outcome.get('process_stopped') or (record['native_hook'] == 'absent' and forced)
+        if stopped and fallback['state'] == 'returned' and not fallback.get('remaining_processes'):
             raise UnverifiedShutdown('Run-owned native shutdown incomplete after the process stopped')
         raise RuntimeError('Run-owned native shutdown incomplete; inspect shutdown-observation.json')
     return record
@@ -306,8 +319,14 @@ def _start_native_service(arm, provider, simulated_at, checkpoint):
     start = import_module(service.module).start
     options = {'resume': arm.resume} if service.pass_resume else {}
     if provider == 'honcho':
+        import atexit
         from provider_adapters.honcho_enrollment import ENVIRONMENT, PROTOCOL
 
+        def register_stop(stop):
+            _ARM_SHUTDOWNS[arm.root.resolve()] = stop
+            atexit.register(stop)
+
+        options['register_stop'] = register_stop
         if arm.inference_route == 'openrouter' and not (checkpoint or arm.resume):
             arm.env['PACBENCH_HONCHO_SOURCE'] = 'document'
         else:

@@ -161,6 +161,8 @@ def test_preclose_rejects_stale_empty_before_enqueue_and_failed_work():
 @pytest.mark.parametrize('change, alive, complete', [
     ({}, False, True), ({'forced_kill': True}, False, False), ({'returncode': 9}, False, False),
     ({'native_shutdown_complete': False}, False, False), ({}, True, False),
+    ({'returncode':143, 'expected_exit':True}, False, True), ({'returncode':143}, False, False),
+    ({'returncode':143, 'expected_exit':True, 'forced_kill':True}, False, False),
 ])
 def test_observation_close_requires_native_exit_and_no_live_process(tmp_path, monkeypatch, change, alive, complete):
     from pacbench.providers import provision

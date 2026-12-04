@@ -200,7 +200,7 @@ def test_native_service_receives_its_route_and_resume_arguments(tmp_path, monkey
                                                               model, passes_resume):
     from hashlib import sha256
     from importlib import import_module
-    from unittest.mock import Mock
+    from unittest.mock import ANY, Mock
 
     from pacbench.workflows import native_run as native_pilot
     from provider_adapters.honcho_enrollment import ENVIRONMENT, PROTOCOL
@@ -239,7 +239,7 @@ def test_native_service_receives_its_route_and_resume_arguments(tmp_path, monkey
         assert env['OPENAI_API_KEY'] == 'scoped-memory-key' and env['META_API_KEY'] == 'scoped-driver-key'
         options = {'resume': False} if passes_resume else {}
         if provider == 'honcho':
-            options.update(simulated_at=simulated_at, checkpoint=checkpoint)
+            options.update(simulated_at=simulated_at, checkpoint=checkpoint, register_stop=ANY)
             assert env[ENVIRONMENT] == PROTOCOL
         start.assert_called_once_with(root, env, model, 'http://127.0.0.1:1/p/memory/v1',
                                       'scoped-memory-key', **options)

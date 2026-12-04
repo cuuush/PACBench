@@ -10,7 +10,6 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlparse
 from uuid import UUID
 
 from pacbench.gateway.observer import PROTOCOL
@@ -18,6 +17,7 @@ from pacbench.gateway_client import loopback_url as loopback_url
 from pacbench.providers import HERMES_TOOLS, validate_native_deployment
 from pacbench.workflows.native import NativeAccount, native_chat_closed, receipt_lineage
 from pacbench.workflows.progress import process_identity
+from provider_adapters.cognee_capture_witness import matched_turns, originals, session_index
 from provider_adapters.cognee_checkpoint import verify_turn
 from provider_adapters.cognee_completion import pipeline_rows, require_idle
 from provider_adapters.cognee_documents import import_completed_document
@@ -64,24 +64,8 @@ class CogneeWitness:
         validate_native_deployment(condition,result)
         return result
 
-    def native_documents(self):
-        root = self.root/'cognee-data'
-        path = self.root/'cognee-system/databases/cognee_db'
-        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as db:
-            rows = db.execute('SELECT id,external_metadata,raw_data_location FROM data').fetchall()
-        observed = {}
-        for identifier,attribute,location in rows:
-            target = Path(urlparse(location).path).resolve()
-            if not target.is_relative_to(root.resolve()) or not target.is_file():
-                raise ValueError('Cognee document original lies outside the run-owned store')
-            native = str(UUID(identifier))
-            if native in observed:
-                raise ValueError('Cognee native duplicate document identity')
-            observed[native] = (hashlib.sha256(target.read_bytes()).hexdigest(),json.loads(attribute) if attribute else {})
-        return observed
-
     def control_readback(self):
-        if self.native_documents():
+        if any(originals(self.root)):
             raise ValueError('Cognee native store has pre-existing documents or captured conversation')
         return dict(account=str(self.root),chat_count=0,conversation_writes=0,source_files=[],
                     readback={'native_dataset':self.dataset,'native_document_count':0})
@@ -95,35 +79,26 @@ class CogneeWitness:
         return dict(cutoff=cutoff,as_of=cutoff,service_at=datetime.now(timezone.utc).isoformat())
 
     def prior_native_captures(self):
-        by_hash = {}
-        for sid, rows in self.turns.items():
-            native_session, = {row['native_session'] for row in rows}
-            header = f'Session ID: {native_session}\n\n'
-            entries = [f"Question: {row['prompt']}\n\nAnswer: {row['answer']}\n\n" for row in rows]
-            # Stock session extraction writes the contiguous Q&A after its persist
-            # watermark. A single native promotion can contain multiple verified turns.
-            for start in range(len(entries)):
-                body = header
-                for index in range(start, len(entries)):
-                    body += entries[index]
-                    digest = hashlib.sha256(body.encode()).hexdigest()
-                    candidates = by_hash.setdefault(digest, [])
-                    candidates.append({'session_id':sid,'native_session':native_session,
-                                       'qa_ids':[r['qa_id'] for r in rows[start:index+1]]})
         source_ids = {rec['data_id'] for rec in self.sources.values()}
-        native = self.native_documents()
+        sessions = None
         output = []
-        for native_id,(source_hash,meta) in native.items():
+        for native_id, meta, path in originals(self.root):
             if native_id in source_ids:
                 continue
+            raw = path.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
             explicit = self.explicit_captures.get(native_id)
-            if explicit and not meta and explicit['source_sha256']==source_hash:
+            if explicit and not meta and explicit['source_sha256'] == digest:
                 output.append(explicit)
                 continue
-            matches = by_hash.get(source_hash, [])
-            if meta.get('node_set')!=['user_sessions_from_cache'] or len(matches)!=1:
+            if meta.get('node_set') != ['user_sessions_from_cache']:
                 raise ValueError('Cognee prior dataset contains a document without attributable native capture')
-            output.append({'data_id':native_id,'source_sha256':source_hash,'native_capture_kind':'promoted_qas',**matches[0]})
+            if sessions is None:
+                sessions = session_index(self.turns.items())
+            sid, rows = matched_turns(raw, sessions)
+            output.append({'data_id': native_id, 'source_sha256': digest, 'native_capture_kind': 'promoted_qas',
+                           'session_id': sid, 'native_session': rows[0]['native_session'],
+                           'qa_ids': [row['qa_id'] for row in rows]})
         return output
 
     def observe_explicit_captures(self, surface):
@@ -139,8 +114,8 @@ class CogneeWitness:
                     or call['tool_call_id']!=result['tool_call_id']):
                 raise ValueError('Cognee explicit permanent write lacks an exact native tool receipt')
             digest = hashlib.sha256(text.encode()).hexdigest()
-            native_ids = [identifier for identifier,(stored,meta) in self.native_documents().items()
-                          if stored==digest and not meta and digest not in self.known_sources]
+            native_ids = [ident for ident, meta, path in originals(self.root)
+                          if not meta and digest not in self.known_sources and path.read_bytes() == text.encode()]
             if len(native_ids)!=1:
                 raise ValueError('Cognee explicit tool write lacks a unique native stored document')
             identifier, = native_ids
@@ -174,9 +149,9 @@ class CogneeWitness:
         return dict(native_id=doc.filename,ready=True,at=doc.cutoff,submitted_sha256=doc.sha256,readback=observed)
 
     def source_inventory(self):
-        native = self.native_documents()
-        originals = {ident:hashed for ident,(hashed,_) in native.items() if hashed in self.known_sources}
-        if originals!={r['data_id']:r['source_sha256'] for r in self.sources.values()}:
+        found = {ident: digest for ident, _, path in originals(self.root)
+                 if (digest := hashlib.sha256(path.read_bytes()).hexdigest()) in self.known_sources}
+        if found!={r['data_id']:r['source_sha256'] for r in self.sources.values()}:
             raise ValueError('Cognee native inventory includes a missing, changed or unreleased source')
         return list(self.sources)
 

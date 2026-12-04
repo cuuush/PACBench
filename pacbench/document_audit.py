@@ -190,7 +190,18 @@ def audit_ingestion(root, arm, messages, summary, *, import_only=False):
                 final=snapshots[-1] if snapshots else {}
                 items=final.get('items',[])
                 captures=native.get('native_captures',[])
+                check(len({c.get('data_id') for c in captures}) == len(captures), 'Duplicate Cognee native capture')
+                windows = {c['data_id']: c for c in captures if c.get('protocol') == 'cognee-native-observed-turn-window-v1'}
+                if windows:
+                    from provider_adapters.cognee_capture_witness import captures as read_captures
+                    try:
+                        actual = read_captures(arm, [], only=windows)
+                        check({c['data_id']: c for c in actual} == windows, 'Cognee stored promotion or its verified turns changed')
+                    except (ImportError, OSError, ValueError, sqlite3.Error):
+                        errors.append('Cognee stored promotion or its verified turns could not be read')
                 for capture in captures:
+                    if capture.get('protocol') == 'cognee-native-observed-turn-window-v1':
+                        continue
                     path=(arm/capture['turn_file']).resolve()
                     check(path.is_relative_to((arm/'turns').resolve()) and capture.get('protocol')=='cognee-native-observed-turn-qa-v1' and
                           hashlib.sha256(path.read_bytes()).hexdigest()==capture.get('turn_sha256'),

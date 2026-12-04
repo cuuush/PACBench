@@ -4,11 +4,12 @@ from __future__ import annotations
 import json
 import hashlib
 from pathlib import Path
-import sys
 import time
 from .cognee_completion import pipeline_rows, completed, require_idle
 
-from provider_adapters.cognee_local import qualify_incremental_document,QualificationError
+from .cognee_capture_witness import captures
+from .cognee_local import native_client, qualify_incremental_document, QualificationError
+from .cognee_wire_audit import observe
 from provider_adapters.reme_memos_documents import document
 
 
@@ -42,30 +43,29 @@ def import_completed_document(backend, root, endpoint, dataset, text, prior, cap
     return result, [r for r in rows if r['id'] not in prior_ids]
 
 
-def ingest(source, root):
-    root = Path(root).resolve()
-    config = json.loads((root / 'cognee-document-config.json').read_text())
-    text, manifest, digest = document(Path(source))
-    # Import exactly the installed native directory plugin used by Hermes.
-    sys.path.insert(0, str(root / 'hermes-home/plugins/cognee'))
-    from cognee_integration_hermes.http_backend import HttpBackend
-    backend = HttpBackend()
-    backend.connect(url=config['service_url'], api_key='', timeout=30)
-    from .cognee_wire_audit import observe
-    observe(backend,root,source,text,manifest)
-    prior=[]
+def prior_sources(root):
+    prior = []
     for path in sorted((root/'ingestion').glob('*.json')):
-        record=json.loads(path.read_text())
+        original = path.read_bytes()
+        record = json.loads(original)
         recovery=root/'ingestion-recovery'/path.name
         if recovery.exists():
             overlay=json.loads(recovery.read_text())
-            if overlay.get('original_record_sha256')!=hashlib.sha256(path.read_bytes()).hexdigest():
+            if overlay.get('original_record_sha256')!=hashlib.sha256(original).hexdigest():
                 raise RuntimeError('Recovery evidence does not bind the original failed import')
             record=overlay['verified_record']
         native=record.get('result',{})
         if record.get('ready') is not True or native.get('processing_complete') is not True:
             raise RuntimeError('Prior Cognee ingestion is uncertain; do not continue or resubmit')
         prior.append({'data_id':native['data_id'],'source_sha256':native['source_sha256']})
+    return prior
+
+
+def ingest(source, root):
+    root = Path(root).resolve()
+    config = json.loads((root / 'cognee-document-config.json').read_text())
+    text, manifest, digest = document(Path(source))
+    prior = prior_sources(root)
     idle_deadline=time.monotonic()+120
     while True:
         before=pipeline_rows(root)
@@ -75,9 +75,10 @@ def ingest(source, root):
             from pacbench.process_cleanup import check_stop
             check_stop()
             time.sleep(.2)
-    from .cognee_capture_witness import captures
-    result, rows = import_completed_document(backend, root, config['service_url'], config['dataset'],
-        text, prior, captures(root, prior), before)
+    with native_client(root / 'hermes-home', config['service_url']) as backend:
+        observe(backend, root, source, text, manifest)
+        result, rows = import_completed_document(backend, root, config['service_url'], config['dataset'],
+            text, prior, captures(root, prior), before)
     result['native_operation_completion'] = {'state': 'pass', 'rows': rows}
     return {**result, 'ready': result['processing_complete'],
             'interface': 'Native Cognee /api/v1/remember (blocking document upload)',

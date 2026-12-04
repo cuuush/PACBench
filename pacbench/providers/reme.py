@@ -132,7 +132,11 @@ def audit_reme_resource_receipt(result, day, text, source_ids):
     items=response.get('metadata',{}).get('results',[])
     matches=[i for i in items if i.get('path')==relative]
     metadata=(matches[0].get('metadata') or {}) if len(matches)==1 else {}
-    nodes=receipt.get('hook_metadata',{}).get('observed_index_nodes',[])
+    nodes = receipt.get('hook_metadata', {}).get('observed_index_nodes', [])
+    linked = {node.get('path'): node.get('front_matter', {}).get('source_resource')
+              for node in nodes if node.get('chunk_ids')}
+    added = [i for i in items if (i.get('metadata') or {}).get('action') == 'added']
+    expected = {i['metadata'].get('path'): f"[[{i.get('path')}]]" for i in added}
     card=result.get('card_text')
     if (result.get('ingestion_condition')!='native-resource-document-extraction-v1' or
             result.get('resource_path')!=relative or result.get('document_sha256')!=digest or
@@ -151,7 +155,7 @@ def audit_reme_resource_receipt(result, day, text, source_ids):
             f'[[{relative}]]' not in (card or '') or result.get('card_path')!=metadata.get('path') or
             not str(result.get('card_path','')).startswith(f'daily/{day}/') or
             receipt.get('hook_metadata',{}).get('index_observation_complete') is not True or
-            len(nodes)!=1 or nodes[0].get('path')!=result.get('card_path') or not nodes[0].get('chunk_ids') or
-            nodes[0].get('front_matter',{}).get('source_resource')!=f'[[{relative}]]'):
+            len(nodes) != len(added) or len(linked) != len(nodes) or linked != expected or
+            linked.get(result.get('card_path')) != f'[[{relative}]]'):
         errors.append('ReMe generated memory card/index provenance is unproven')
     return errors

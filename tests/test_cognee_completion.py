@@ -24,3 +24,11 @@ class CompletionTests(unittest.TestCase):
     def test_prior_background_work_blocks_next_import(self):
         with self.assertRaises(QualificationError):require_idle([row('a','a','memify_pipeline')])
         require_idle([row('a','a','memify_pipeline'),row('b','a','memify_pipeline',True)])
+
+    def test_pending_group_cannot_hide_a_later_failed_group(self):
+        rows = [row('p', 'pending', 'cognify'), row('f', 'failed', 'improve', True, 'failed')]
+        with self.assertRaisesRegex(QualificationError, 'failed'):
+            completed(rows, set())
+        self.assertFalse(completed(rows, {'f'}))
+        rows.extend([row('r', 'failed', 'improve', True), row('c', 'pending', 'cognify', True)])
+        self.assertTrue(completed(rows, set()))

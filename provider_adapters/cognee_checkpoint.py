@@ -1,57 +1,34 @@
 """Verify native Cognee observation credentials and turn persistence."""
 import hashlib
 from pathlib import Path
-import sys
 import time
 
 from pacbench.judging.retained_scope import read_canary_binding as read
 from pacbench.gateway_reuse import atomic
 from pacbench.hermes_gateway import GatewayLifecycleError
+from .cognee_capture_witness import CaptureHistory
 from .cognee_completion import completed, pipeline_rows, require_idle
-
-
-def native(endpoint, dataset, home):
-    sys.path.insert(0, str(home / 'plugins/cognee'))
-    from cognee_integration_hermes.http_backend import HttpBackend
-    backend = HttpBackend(agent_session_name='pacbench-native-checkpoint')
-    backend.connect(url=endpoint, api_key='', timeout=25)
-    options = [d for d in backend.list_datasets(timeout=75) if d['name'] == dataset]
-    if len(options) != 1:
-        backend.close(timeout=5)
-        raise GatewayLifecycleError('Cognee native dataset identity differs')
-    return backend, options[0]['id']
+from .cognee_local import dataset_ids, native_client
 
 
 def verified_promotions(backend, dataset_id, sealed, native_session, history):
-    # Stock promotions consist of a contiguous QA window. Only suffixes ending
-    # in this exact turn are evidence of its promotion at close.
-    header = f'Session ID: {native_session}\n\n'
-    entries = [f"Question: {q['prompt']}\n\nAnswer: {q['answer']}\n\n" for q in history]
-    hashes = {hashlib.sha256((header + ''.join(entries[start:])).encode()).hexdigest()
-              for start in range(len(entries))}
-    listed = set()
+    # A close can promote a suffix ending in this exact turn.
+    header = f'Session ID: {native_session}\n\n'.encode()
+    transcript = None
+    remaining = set(sealed)
     captured = []
-    for offset in range(0, 100001, 100):
-        page = backend.list_dataset_data(dataset_id=dataset_id, timeout=75, limit=100, offset=offset)
-        if not isinstance(page, list) or len(page) > 100:
-            raise GatewayLifecycleError('Invalid native document page')
-        for row in page:
-            identifier = row.get('id')
-            if not isinstance(identifier, str) or not identifier or identifier in listed:
-                raise GatewayLifecycleError('Duplicate or invalid Cognee document ID')
-            listed.add(identifier)
-            raw = backend.read_raw_data(dataset_id=dataset_id, data_id=identifier, timeout=75)
-            digest = hashlib.sha256(raw.encode()).hexdigest()
-            if identifier in sealed:
-                if digest != sealed[identifier]:
-                    raise GatewayLifecycleError('Cognee observation write changed a sealed source document')
-            elif digest in hashes:
-                captured.append(identifier)
-        if len(page) < 100:
-            break
-    else:
-        raise GatewayLifecycleError('Cognee checkpoint inventory exceeds bound')
-    if not listed.issuperset(sealed) or len(captured) > 1:
+    for ident in dataset_ids(backend, dataset_id, lambda: 75, error=GatewayLifecycleError):
+        raw = backend.read_raw_data(dataset_id=dataset_id, data_id=ident, timeout=75).encode()
+        if ident in sealed:
+            if hashlib.sha256(raw).hexdigest() != sealed[ident]:
+                raise GatewayLifecycleError('Cognee observation write changed a sealed source document')
+            remaining.remove(ident)
+        elif raw.startswith(header):
+            if transcript is None:
+                transcript = CaptureHistory(history)
+            if next(transcript.windows(raw[len(header):], suffix=True), None) is not None:
+                captured.append(ident)
+    if remaining or len(captured) > 1:
         raise GatewayLifecycleError('Cognee checkpoint missing a sealed source or promotion is ambiguous')
     return captured
 
@@ -93,8 +70,11 @@ def verify_turn(observation, turn, drain):
     require_idle(rows)
     if any(r.get('outcome') not in {None, 'succeeded'} for r in rows if r['id'] not in prior_ids):
         raise GatewayLifecycleError('Cognee submitted native work did not succeed')
-    backend, dataset_id = native(observation['endpoint'], observation['dataset'], root / 'hermes-home')
-    try:
+    with native_client(root / 'hermes-home', observation['endpoint']) as backend:
+        options = [row['id'] for row in backend.list_datasets(timeout=75) if row['name'] == observation['dataset']]
+        if len(options) != 1:
+            raise GatewayLifecycleError('Cognee native dataset identity differs')
+        dataset_id, = options
         native_session = session.get('native_session')
         if not native_session or not turn.answer:
             raise GatewayLifecycleError('Missing Cognee native session or exact answer')
@@ -123,5 +103,3 @@ def verify_turn(observation, turn, drain):
             raise GatewayLifecycleError('Cognee close skipped promotion and its native Q&A write was not readable')
         return {'native_session_qa_ids': entries, 'source_readback': 'unchanged',
                 'promotion': 'stock close did not request improve'}
-    finally:
-        backend.close(timeout=5)

@@ -7,12 +7,17 @@ resource watcher remains enabled and owns ingestion.
 from __future__ import annotations
 
 import argparse
+import errno
+import os
+import stat
 import asyncio
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
 import uuid
+
+from .reme_resource import receipt_pipe
 
 
 def record_resource_result(directory, *, job_name, response, kwargs, metadata):
@@ -28,11 +33,23 @@ def record_resource_result(directory, *, job_name, response, kwargs, metadata):
              "processing_forced": False}
     value["response_sha256"] = hashlib.sha256(json.dumps(result, sort_keys=True,
         ensure_ascii=False).encode()).hexdigest()
-    identity = uuid.uuid4().hex
-    temporary = directory / (identity + ".tmp")
+    identity = uuid.uuid4()
+    temporary = directory / (identity.hex + ".tmp")
     temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
     temporary.chmod(0o600)
-    temporary.rename(directory / (identity + ".json"))
+    temporary.rename(directory / (identity.hex + ".json"))
+    items = (result.get('metadata') or {}).get('results') or []
+    # A terminal native failure can report the changed file without a per-item result.
+    paths = {r.get('path') or r.get('file_path') for r in [*items, *value['changes']]}
+    for listener in {receipt_pipe(directory, path) for path in paths if path}:
+        try:
+            fd = os.open(listener, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(fd, 'wb', buffering=0) as pipe:
+                if stat.S_ISFIFO(os.fstat(fd).st_mode):
+                    pipe.write(identity.bytes)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENXIO, errno.EPIPE):
+                raise
 
 
 def main():

@@ -112,6 +112,7 @@ def start(root, env, model, base, key):
         "resource_observer": "reme-native-resource-observer-v1; read-only callback; no manual job invocation",
         "provider_clock": "real wall clock; historical raw documents retain scenario dates in resource paths and source text",
         "plugin_source_sha256": hashlib.sha256((plugin / "__init__.py").read_bytes()).hexdigest()})
-    save(root / "reme-resource-config.json", {"workspace": str(workspace), "receipts": str(receipts)})
+    save(root / "reme-resource-config.json", {"workspace": str(workspace), "receipts": str(receipts),
+                                              "receipt_notification": "fifo-v1"})
     env.update(plan_config(root, model, base, key))
     return stop

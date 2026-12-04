@@ -17,6 +17,8 @@ def test_codex_home_is_explicit_and_does_not_copy_auth(tmp_path):
     assert not (home / "auth.json").exists()
     assert config["memory"]["memory_enabled"] is False
     assert "terminal" in config["agent"]["disabled_toolsets"]
+    assert "kanban" in config["agent"]["disabled_toolsets"]
+    assert config["kanban"] == {"dispatch_in_gateway": False, "notify_in_gateway": False}
 
 
 @pytest.mark.parametrize("options", [

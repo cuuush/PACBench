@@ -148,6 +148,7 @@ def provision_home(home: Path, *, provider_plugin_src: Path | None,
                         "api_mode": "codex_responses"}
     config = {
         "model": model_config,
+        "kanban": {"dispatch_in_gateway": False, "notify_in_gateway": False},
         "memory": {"memory_enabled": False, "user_profile_enabled": False,
                    "provider": provider_name},
         "agent": {"disabled_toolsets": [

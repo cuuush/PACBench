@@ -53,6 +53,11 @@ REFACTORED_READER = {
     'pacbench.corpus.r2': '549c23b3bb37948bb0759d7d105863d1d8bdfeb6a50c03ccb9c4be40996a8a2c',
     'pacbench.evidence_store': 'e55ad42bf7dcdc6b73a81088fe759886b87288c75563d7411904bcaff3ae379b',
 }
+# Only the Maildir archive audit differs between these two reviewed module sets.
+MAILDIR_READER = {
+    **REFACTORED_READER,
+    'pacbench.providers.memcal.source': '8bd25f58e7b23773b3edbc7c98784bb5aaed55c70edd0344a612571fa4a3f365',
+}
 
 
 def reviewed_reader():
@@ -62,8 +67,8 @@ def reviewed_reader():
         reviewed = hashes in REVIEWED_READER_PAIRS
     else:
         from pacbench.judging import overlays as reader
-        reviewed = all(file_sha(Path(import_module(name).__file__)) == expected
-                       for name, expected in REFACTORED_READER.items())
+        hashes = {name: file_sha(Path(import_module(name).__file__)) for name in REFACTORED_READER}
+        reviewed = hashes in (REFACTORED_READER, MAILDIR_READER)
     if not reviewed:
         raise ValueError('retained reader differs from reviewed implementation')
     return reader

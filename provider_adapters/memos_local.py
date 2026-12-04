@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import time
@@ -18,7 +19,7 @@ from provider_adapters.reme_memos_documents import request
 REPO=Path(__file__).resolve().parents[1]
 
 
-def stop_native(root,process):
+def stop_native(root,process,previous=None):
     """The shared stdio bridge can outlive its Hermes/probe parent."""
     from pacbench.process_cleanup import scan, cleanup_owned as cleanup
     owner='memos-native-stop'
@@ -28,6 +29,13 @@ def stop_native(root,process):
         try:process.wait(timeout=30)
         except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
     proof=cleanup(root,owner,known=known,container_cleanup=False)  # Native MemOS is SQLite/Node, not Docker.
+    if previous is not None:
+        proof['previous_cleanup'] = previous
+    code = process.poll()
+    forced = (code == -signal.SIGKILL or any(row['signal'] == 'SIGKILL' for row in proof['signals'])
+              or bool(previous and previous['forced_kill']))
+    # The Node service exits zero only after its SIGTERM handler finishes core.shutdown().
+    proof.update(pid=process.pid, returncode=code, forced_kill=forced, native_shutdown_complete=code == 0 and not forced)
     save(root/'native-service-stop.json',proof)
     return proof
 
@@ -83,12 +91,14 @@ def start(root,env,model,base,key,*,resume=False):
         log_path.chmod(0o600)
         process=subprocess.Popen(['node',str(REPO/'provider_adapters/memos_service.mjs'),str(port)],
             cwd=root,env=child,stdin=subprocess.DEVNULL,stdout=log,stderr=log)
-    stopped=False
+    receipt=None
     def stop():
-        nonlocal stopped
-        if stopped:return
-        stopped=True
-        return stop_native(root,process)
+        nonlocal receipt
+        if receipt is None or receipt['state'] != 'verified-inventory-stopped':
+            receipt = stop_native(root, process, receipt)
+            if receipt['state'] == 'verified-inventory-stopped':
+                atexit.unregister(stop)
+        return receipt
     atexit.register(stop)
     deadline=time.monotonic()+90;health=None
     while time.monotonic()<deadline and process.poll() is None:

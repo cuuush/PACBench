@@ -61,16 +61,41 @@ def test_memos_native_none_condition_is_explicit_and_preserves_other_settings(mo
 
 def test_native_stop_reaps_run_owned_shared_bridge_without_touching_store(tmp_path):
     import os,subprocess,sys
-    from types import SimpleNamespace
     from provider_adapters.memos_local import stop_native
     root=tmp_path/'arm';root.mkdir();store=root/'kept.db';store.write_bytes(b'original-store')
+    service=subprocess.Popen([sys.executable, '-c', 'pass'], cwd=root)
+    assert service.wait(timeout=3) == 0
     child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'],cwd=root,
         env={k:os.environ[k] for k in ('PATH','LD_LIBRARY_PATH') if k in os.environ},start_new_session=True)
     try:
-        proof=stop_native(root,SimpleNamespace(poll=lambda:0))
+        proof=stop_native(root,service)
         child.wait(timeout=3)
         assert proof['state']=='verified-inventory-stopped' and not proof['remaining_processes']
+        assert proof['native_shutdown_complete'] and not proof['forced_kill']
         assert any(p['pid']==child.pid for p in proof['observed_processes'])
         assert store.read_bytes()==b'original-store' and proof['stores_deleted'] is False and proof['ledger_modified'] is False
     finally:
         if child.poll() is None:child.kill();child.wait()
+
+
+def test_killed_memos_service_cannot_verify_native_shutdown(tmp_path, monkeypatch):
+    import json
+    import signal
+    import subprocess
+    import sys
+
+    import pytest
+
+    from pacbench.providers import provision
+    from provider_adapters.memos_local import stop_native
+
+    process = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], cwd=tmp_path)
+    process.kill()
+    assert process.wait(timeout=3) == -signal.SIGKILL
+    monkeypatch.setitem(provision._ARM_SHUTDOWNS, tmp_path.resolve(), lambda: stop_native(tmp_path, process))
+    with pytest.raises(provision.UnverifiedShutdown):
+        provision.stop_arm_model_work(tmp_path)
+    proof = json.loads((tmp_path / 'native-service-stop.json').read_text())
+    assert proof['state'] == 'verified-inventory-stopped'
+    assert proof['forced_kill'] and not proof['native_shutdown_complete']
+    assert not json.loads((tmp_path / 'shutdown-observation.json').read_text())['cleanup_complete']

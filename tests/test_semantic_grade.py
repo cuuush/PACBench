@@ -373,3 +373,39 @@ def test_compact_protocol_does_not_salvage_saved_truncated_judgment():
     with pytest.raises(ValueError, match='unusable semantic judge response'):
         grade_semantic(saved['checkpoint'], saved['question'], saved['answer'], claims,
                        lambda _: saved['response'], judge_protocol=COMPACT_JUDGE_PROTOCOL)
+
+
+def test_authored_facts_grade_the_received_answer_in_one_call():
+    from pacbench.judging.facts import grade_facts
+    from unittest.mock import Mock
+
+    facts = {'agreed': 'Pizza is agreed.', 'day': 'The pizza plan is for Friday.'}
+    generate = Mock(return_value='{"grades":["yes","wrong"]}')
+    assert grade_facts('Are we getting pizza?', 'Yep, Saturday.', facts, generate) == {
+        'agreed': 'correct', 'day': 'misrepresented'}
+    generate.assert_called_once()
+    data = json.loads(generate.call_args.args[0].split('\n', 1)[1])
+    assert data == {'question': 'Are we getting pizza?', 'answer': 'Yep, Saturday.', 'facts': list(facts.values())}
+
+
+@pytest.mark.parametrize('response', ['{"grades":["yes"]}', '{"grades":["yes","pass"]}',
+    '{"grades":["yes","wrong"],"grades":["yes","yes"]}', '{"grades":"yes"}', ''])
+def test_invalid_fact_verdicts_stay_ungraded(response):
+    from pacbench.judging.facts import grade_facts
+    from pacbench.judging.grade import UnusableJudgeResponse
+
+    with pytest.raises(UnusableJudgeResponse):
+        grade_facts('What changed?', 'It moved.', {'time':'Noon.', 'place':'Pine Street.'}, lambda _: response)
+
+
+def test_pizza_fact_checklist_covers_each_frozen_criterion_once_in_order():
+    from pathlib import Path
+    base = Path(__file__).resolve().parents[1] / 'datasets/pizza-week'
+    frozen = json.loads((base/'week.json').read_bytes())
+    sheet = json.loads((base/'judge-experiments/fact-checklist.json').read_bytes())
+    assert sheet['corpus_hash'] == frozen['corpus_hash']
+    files = frozen['files']
+    assert list(sheet['questions']) == [q['id'] for q in files['evaluation-plan.json']['checks']]
+    for question, rules in sheet['questions'].items():
+        claims = files[f'evaluations/{question}/contract.json']['claims']
+        assert list(rules['facts']) == [c['id'] for c in claims]

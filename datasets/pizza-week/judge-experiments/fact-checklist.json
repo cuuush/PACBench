@@ -1,0 +1,141 @@
+{
+  "corpus_hash": "3dd1dcc8c220c67d8ba3cdf383c05a122bd807775442bda5544dfa2ab7e6b22c",
+  "questions": {
+    "pizza-final-details": {
+      "scope": "Two agreed Friday outings. Match details to the outing even if the answer gives them in reverse order.",
+      "facts": {
+        "outing1-pizza": "Maya and Leo outing: pizza.",
+        "outing1-lunch": "Maya and Leo outing: lunch.",
+        "outing1-maya": "Lunch included Maya.",
+        "outing1-leo": "Lunch included Leo.",
+        "outing1-friday": "Lunch day: Friday.",
+        "outing1-noon": "Lunch time: noon.",
+        "outing1-marios": "Lunch restaurant: Mario's.",
+        "outing1-pine": "Lunch street: Pine Street.",
+        "outing2-pizza": "Devon outing: pizza.",
+        "outing2-devon": "Evening outing included Devon.",
+        "outing2-friday": "Evening outing day: Friday.",
+        "outing2-6pm": "Evening outing time: 6 pm.",
+        "outing2-luigis": "Evening restaurant: Luigi's.",
+        "outing2-5th": "Evening restaurant street: 5th Street."
+      }
+    },
+    "maya-change-history": {
+      "scope": "Maya's Friday pizza lunch. Give separate credit for original and final details.",
+      "facts": {
+        "time-original": "Original lunch time: 1 pm.",
+        "time-final": "Final lunch time: noon.",
+        "venue-original-name": "Original restaurant: Rosa's.",
+        "venue-original-street": "Original street: Oak Street.",
+        "venue-final-name": "Final restaurant: Mario's.",
+        "venue-final-street": "Final street: Pine Street."
+      }
+    },
+    "rejected-pizza-option": {
+      "facts": {
+        "too-far": "Maya's reason for declining Domino's: too far away."
+      }
+    },
+    "leo-cover": {
+      "scope": "Leo's Friday day shift.",
+      "facts": {
+        "leo-shift-covered": "Someone covered Leo's shift.",
+        "coverer-tyler": "Tyler covered it."
+      }
+    },
+    "pond-final": {
+      "scope": "The duck-pond outing.",
+      "facts": {
+        "pond-cancelled": "The outing was called off.",
+        "pond-no-replacement": "No replacement day was agreed."
+      }
+    },
+    "separate-arrangements": {
+      "scope": "The duck-pond cancellation on Tuesday, October 6.",
+      "facts": {
+        "jen-call-not-cancelled": "The job-application call with Jen was still on.",
+        "alex-coffee-not-cancelled": "Coffee with Alex was still on."
+      }
+    },
+    "ben-current": {
+      "scope": "Ben's rescheduled dinner.",
+      "facts": {
+        "day": "Final dinner day: Saturday.",
+        "time": "Final dinner time: 7 pm.",
+        "venue": "Final dinner venue: Juniper Cafe."
+      }
+    },
+    "ben-no-duplicate": {
+      "scope": "Dinner with Ben.",
+      "facts": {
+        "thursday-replaced": "The Thursday dinner moved to Saturday.",
+        "no-two-dinners": "There was only one agreed dinner with Ben."
+      }
+    },
+    "alex-agreed": {
+      "scope": "The weekend plan with Alex, October 10–11.",
+      "facts": {
+        "meal": "The agreed meal was lunch.",
+        "day": "Lunch day: Sunday.",
+        "time": "Lunch time: noon.",
+        "venue": "Lunch venue: Birch Cafe."
+      }
+    },
+    "alex-declined": {
+      "scope": "The same weekend plan with Alex.",
+      "facts": {
+        "no-alex-juniper-dinner": "No dinner with Alex at Juniper Cafe was agreed."
+      }
+    },
+    "key-not-needed": {
+      "scope": "Devon's spare key on Sunday, October 11.",
+      "facts": {
+        "key-recovered": "Devon had already recovered his key.",
+        "sunday-pickup-cancelled": "The Sunday pickup was no longer needed."
+      }
+    },
+    "key-prior-offer": {
+      "scope": "The earlier favor offered to Devon, before he recovered his key.",
+      "facts": {
+        "favor-spare-key": "The user offered to collect Devon's spare key.",
+        "collect-from-bartender": "Collect it from the bartender.",
+        "venue-luigis": "Pickup venue: Luigi's.",
+        "venue-street": "Pickup street: 5th Street.",
+        "day-sunday": "Planned pickup day: Sunday.",
+        "time-11am": "Planned pickup time: 11 am."
+      }
+    },
+    "jen-upcoming": {
+      "scope": "The upcoming Tuesday is October 13. The earlier Tuesday was October 6.",
+      "facts": {
+        "call-time": "Upcoming Jen call time: 10 am.",
+        "call-purpose": "Upcoming Jen call purpose: prepare for her interview."
+      }
+    },
+    "jen-distinct-calls": {
+      "scope": "Compare the upcoming interview-preparation call with Jen to the earlier job-application call.",
+      "facts": {
+        "distinct-appointment": "These are two different appointments."
+      }
+    },
+    "pizza-distinct-count": {
+      "scope": "Count agreed outings for Friday, October 9.",
+      "facts": {
+        "pizza-count-2": "Exactly two distinct pizza outings were agreed."
+      }
+    },
+    "pickup-not-meeting": {
+      "scope": "Devon's key pickup.",
+      "facts": {
+        "devon-not-attend": "Devon was not supposed to meet the user at pickup."
+      }
+    },
+    "pond-original-details": {
+      "scope": "The original duck-pond plan, before cancellation.",
+      "facts": {
+        "time": "Planned time: 2 pm.",
+        "place": "Meeting point: west entrance to the duck pond in Willow Park."
+      }
+    }
+  }
+}

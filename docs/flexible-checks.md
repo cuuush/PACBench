@@ -21,6 +21,17 @@ Turns in the same conversation resume one actual Hermes session. A different con
 
 Preparation derives independently assessable criteria from each expectation, verifies them against available source and scripted user instructions, and reviews whether the public prompt fairly requests them. Expectations, scenes and private judging criteria never enter Hermes questions or source imports. Future source batches are ingested only when their native processing has completed by the simulated turn time.
 
+Use `run --plan` to inspect each frozen question, fact ID, statement and source reference before starting providers. When authoring a fact, identify its person or event and specify whether it describes the original, proposed or agreed plan. Keep independently gradable details in separate facts.
+
+For semantic verification alone, `grade_facts` sends the answer and its ordered facts to your model in one request. For “Are we getting pizza?”, the facts can be “Pizza is agreed” and “The pizza plan is for Friday.” “Yep, Friday” conveys both. “Yep, Saturday” confirms pizza and contradicts the day. Code maps the returned labels to fact IDs and rejects incomplete replies. The native evaluation also measures recovery and retrieval evidence.
+
+```python
+from pacbench.judging.facts import grade_facts
+
+facts = {"agreed": "Pizza is agreed.", "day": "The pizza plan is for Friday."}
+verdicts = grade_facts("Are we getting pizza?", "Yep, Friday.", facts, model)
+```
+
 For supplied factual questions, `event-scoped-v7` uses one independent request to review both the drafted criteria and the supplied question. Both reviews must pass; the shared request and response are bound to the frozen contract. Generated questions and behavioral checks retain their existing review sequence. Corpus-wide realism review remains separate.
 
 Keep `expect` to the facts being graded. Put background and traps in the source scenes: for a yes/no question, a correct yes/no need not retell a joke or explain every rejected option. Inspect the derived criteria before provider execution; an English scope limit can still be misread by the draft and review models.

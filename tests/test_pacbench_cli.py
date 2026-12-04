@@ -96,6 +96,9 @@ def test_generate_and_run_one_new_author_spec(tmp_path, monkeypatch, capsys):
     assert plan['corpus_hash'] == manifest['corpus_hash']
     assert plan['state'] == 'planned' and plan['selected_providers'] == list(ACTIVE_PROVIDERS)
     assert (plan['message_count'], plan['ingestion_days'], plan['planned_questions'], plan['planned_criteria']) == (1, 1, 1, 1)
+    saved_contract = manifest['files']['contract.json']
+    assert plan['questions'][0]['facts'] == saved_contract['claims']
+    assert plan['questions'][0]['question'] == saved_contract['question']
     from pacbench.workflows.spec import compile_prepared
 
     recording = compile_prepared(portable, 'continuing-account')
@@ -586,7 +589,7 @@ def test_plan_and_native_release_times_agree_for_unordered_mixed_offsets(tmp_pat
     question = {'id': 'after', 'at': '2026-10-07T10:00:00-04:00'}
     monkeypatch.setattr(audit, 'open_prepared', lambda *_, **__: nullcontext(SimpleNamespace(
         messages=messages, resolved={'timezone': 'America/New_York'}, corpus_hash='fixture', evaluations=[],
-        questions=[(question, SimpleNamespace(claims=[]), {})],
+        questions=[(question, SimpleNamespace(question='When?', claims=[]), {})],
     )))
     plan = tmp_path / 'plan'
     assert cli.plan_run(tmp_path / 'week.json', plan, ['mem0']) == 0

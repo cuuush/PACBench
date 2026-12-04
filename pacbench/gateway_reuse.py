@@ -141,8 +141,9 @@ class PersistentGateway:
         self.pins['reuse_observer_sha256'] = hashlib.sha256((repo / 'pacbench/gateway/observer.py').read_bytes()).hexdigest()
 
     def __enter__(self):
-        self.owner=turn_gateway(self.home,self.python,self.env,cwd=self.cwd,
-            shutdown_timeout=self.cleanup_timeout,runtime_module='pacbench.gateway.observer')
+        # A provider write deadline also applies between questions. The gateway
+        # has its own physical-exit deadline after all sessions are finished.
+        self.owner=turn_gateway(self.home,self.python,self.env,cwd=self.cwd,runtime_module='pacbench.gateway.observer')
         self.witness=self.owner.__enter__();return self
 
     def __exit__(self,*exc):return self.owner.__exit__(*exc)

@@ -12,6 +12,7 @@ from pacbench.context_isolation import judge_question
 from pacbench.corpus.contract import load_contract
 from pacbench.corpus.evaluation import evidence_for_checks, load_evaluations
 from pacbench.corpus.sources import load_bundle, messages_for
+from pacbench.judging.facts import audit_authored_grade, uses_authored_facts
 from pacbench.judging.grade import (
     DIAGNOSTIC_VERSIONS,
     LEGACY_DIAGNOSTIC_VERSION,
@@ -25,7 +26,7 @@ from pacbench.judging.recovery import audit_followups, initial_effort, load_ques
 from pacbench.workflows.turn_evidence import (
     advance,
     diagnostic_inputs,
-    fresh_state,
+    evaluation_sessions,
     session_key,
 )
 
@@ -111,6 +112,8 @@ def audit(root: Path, *, providers=None) -> dict:
         evidence_for_check = None
         if (root / 'evaluation-plan.json').exists():
             evaluation_plan, evaluations = load_evaluations(root, messages, spec)
+            authored = [r['id'] for r, _, p in evaluations if uses_authored_facts(p)]
+            check(summary.get('authored_fact_checks', []) == authored, 'summary differs from frozen fact grading policies')
             check(evaluation_plan['plan_hash'] == summary.get('evaluation_plan_hash'), 'evaluation plan summary mismatch')
             evidence_for_check = evidence_for_checks(root, messages, spec, evaluations,
                 evaluation_plan['context'], summary.get('evidence_diagnostic_protocol'))
@@ -343,7 +346,7 @@ def main(argv=None):
 
 
 def audit_checks(checks, context, root, *, provenance_version='source-provenance-v1', evidence_by_id=None, diagnostic_version=LEGACY_DIAGNOSTIC_VERSION, judge_protocol=LEGACY_JUDGE_PROTOCOL, clock_context_protocol='user-clock-prefix-v1', prompt_protocol=None):
-    errors, sessions, seen = [], {}, {}
+    errors, sessions, seen = [], evaluation_sessions(checks, context), {}
     def check(ok, text):
         if not ok:errors.append(text)
     def read(path):return json.loads(path.read_text())
@@ -354,7 +357,7 @@ def audit_checks(checks, context, root, *, provenance_version='source-provenance
         check(sorted(p.name for p in (root/'turns').iterdir())==sorted(r['id'] for r,_,_ in checks),'unexpected evaluation folders')
         outcomes={i['id']:i for i in report['checks']}
         for (row,contract,policy),item in zip(checks,report['checks']):
-            key=session_key(row,context);state=sessions.setdefault(key,fresh_state())
+            key=session_key(row,context);state=sessions[key]
             if report.get('provider_name'):state['provider_name']=report['provider_name']
             directory=root/'turns'/row['id']
             check(item==read(directory/'status.json'),f"{row['id']}: status mismatch")
@@ -396,8 +399,11 @@ def audit_checks(checks, context, root, *, provenance_version='source-provenance
                     check(not (directory/'grade.json').exists() and not (directory/'judgment.json').exists(),f"{row['id']}: excluded answer was judged")
                     advance(state,turn,directory,provenance_version)
                     continue
-            verify_attempts = judge_protocol != LEGACY_JUDGE_PROTOCOL and (directory/'judgment.json').exists()
-            if verify_attempts or item['state'] == 'diagnostic':
+            authored = uses_authored_facts(policy)
+            if authored:
+                audit_authored_grade(row, contract, turn.answer, item, directory, root.parent.parent / 'model-calls')
+            verify_attempts = not authored and judge_protocol != LEGACY_JUDGE_PROTOCOL and (directory/'judgment.json').exists()
+            if verify_attempts or not authored and item['state'] == 'diagnostic':
                 claim_objects = tuple(Claim(c.id, c.statement, c.evidence) for c in contract.claims)
                 sources = evidence_by_id(row) if callable(evidence_by_id) else evidence_by_id
                 frozen_inputs = (diagnostic_inputs(turn, contract, sources, diagnostic_version=diagnostic_version)
@@ -416,6 +422,9 @@ def audit_checks(checks, context, root, *, provenance_version='source-provenance
             if state['session']:check(turn.session_id==state['session'],f"{row['id']}: shared conversation changed")
             else:check(bool(turn.session_id) and turn.session_id not in seen,f"{row['id']}: evaluation reused an isolated session")
             seen[turn.session_id]=key
+            if authored:
+                advance(state,turn,directory,provenance_version)
+                continue
             judgment,grade=read(directory/'judgment.json'),read(directory/'grade.json')
             check(judgment.get('judge_protocol', LEGACY_JUDGE_PROTOCOL) == judge_protocol, f"{row['id']}: judge protocol mismatch")
             check(judgment['question']==judge_question(turn) and judgment['answer']==turn.answer and judgment.get('conversation')==state['history'],f"{row['id']}: judge conversation mismatch")

@@ -449,7 +449,7 @@ def test_answer_first_calibration_runs_the_public_command_and_keeps_the_key_loca
     monkeypatch.setattr(calibration, 'cli_inference_route', lambda *args: nullcontext())
     monkeypatch.setattr(calibration, 'client_settings', lambda project: ('http://offline', 'unused'))
     monkeypatch.setattr(calibration, 'ModelClient', client)
-    flags = ['--reasoning', 'low'] if effort == 'low' else []
+    flags = ['--reasoning', 'none'] if effort == 'none' else []
     assert main(['calibrate', str(path), '--budget-usd', '1', '--output', str(output), *flags]) == 1
     report = json.loads((output / 'summary.json').read_bytes())
     assert report['reasoning_effort'] == effort

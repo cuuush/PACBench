@@ -47,6 +47,7 @@ REFACTORED_READER = {
     'pacbench.workflows.turn_evidence': (
         '7bc1dd77e4042026d5f5eb4e8f9aea5d8004444b5c6ac229406b5f68c189eeed',
         '0d6efb8533ecabf55ac9630a8cbded2fdc625774a24f8f345b6233efe08a8385',
+        'fc74bd606f19349dd629e68d3c5ac9563b65c1e9927f957eed69c76745a43cb9',
     ),
     'pacbench.workflows.runner': ('e55f165b2ddfb0afa550c271e943eba522098cecd66bf391d331b1e8d16faa79',),
     'pacbench.workflows.progress': ('d8485d3cd2f089b9d6332c82d6b19fea32694b5e35d81966ef2383cf078cde96',),

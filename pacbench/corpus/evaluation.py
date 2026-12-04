@@ -19,13 +19,20 @@ from pacbench.corpus.contract import (
 from pacbench.evidence_store import binding_digest as digest
 from pacbench.evidence_store import read_json, save
 from pacbench.gateway_client import ModelAccessBlocked, SpendingBlocked
+from pacbench.judging.facts import uses_authored_facts
 from pacbench.judging.recovery import freeze_policy, load_questions
 
 
 def author_fact_choices(row):
     """Keep each private reading question attached to its source-backed factual claim."""
     facts = row.get('facts')
-    if not isinstance(facts, list) or not any(isinstance(f, dict) for f in facts):
+    if 'judge_choices' in row:
+        choices = row['judge_choices']
+        if (not isinstance(choices, list) or not isinstance(facts, list) or not facts or len(choices) != len(facts)
+                or any(not isinstance(c, dict) or 'fact' in c for c in choices)):
+            raise ValueError(f"{row.get('id')} needs one set of choices for each fact")
+        facts = [{**choice, 'fact': fact} for choice, fact in zip(choices, facts)]
+    elif not isinstance(facts, list) or not any(isinstance(f, dict) for f in facts):
         return row
     if not isinstance(row.get('expect'), str) or not row['expect'].strip():
         raise ValueError(f"{row.get('id')} needs a reference answer for its judge choices")
@@ -35,7 +42,7 @@ def author_fact_choices(row):
         if (not isinstance(fact, dict) or set(fact) != {'id', 'fact', 'ask', 'yes', 'wrong', 'missing'} or
                 not all(isinstance(v, str) and v.strip() for v in fact.values()) or
                 not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', fact['id']) or fact['id'] in ids or
-                len({fact['yes'], fact['wrong'], fact['missing']}) != 3):
+                len({' '.join(fact[k].split()).casefold() for k in ('yes', 'wrong', 'missing')}) != 3):
             raise ValueError(f"{row.get('id')} needs a unique field and three distinct choices for each fact")
         ids.add(fact['id'])
         choices.append({k: fact[k] for k in ('id', 'ask', 'yes', 'wrong', 'missing')})
@@ -171,8 +178,16 @@ def source_evidence(messages, diagnostic_version):
         raise ValueError('Unsupported evidence diagnostic protocol')
     return {m['source_id']: json.dumps({k: m[k] for k in ('sender', 'written_at', 'channel', 'thread', 'text') if k in m}, ensure_ascii=False, sort_keys=True) for m in messages}
 
+
+def scripted_fact_checks(checks):
+    # A conditional reply needs its parent's interaction classification.
+    parents = {r['depends_on'] for r in checks if r.get('trigger') == 'clarification'}
+    return {r['id'] for r in checks if r.get('judge_choices') and r.get('kind') != 'behavior'} - parents
+
+
 def freeze_evaluations(resolved, messages, target, model, root, *, resume=False, generate=None):
     rows,errors = [],[]
+    scripted = scripted_fact_checks(resolved['checks'])
     conditional = {r['id'] for r in resolved['checks'] if r.get('trigger') == 'clarification'}
     for check in resolved['checks']:
         path = root / 'evaluations' / check['id']
@@ -214,7 +229,7 @@ def freeze_evaluations(resolved, messages, target, model, root, *, resume=False,
             errors.append({'id':check['id'],'reason':f'{type(exc).__name__}: {exc}'})
             save(root/'evaluation-errors.json',errors)
             continue
-        policy = freeze_policy(contract, path / 'followup-plan.json')
+        policy = freeze_policy(contract, path / 'followup-plan.json', scripted=check['id'] in scripted)
         requires=sorted(set(check.get('requires',[])) | {e.split(':',1)[1] for c in contract.claims for e in c.evidence
                          if e.startswith('assistant-user:') and e.split(':',1)[1] in conditional and e!='assistant-user:'+check['id']})
         rows.append({'id': check['id'], 'at': check['at'], 'contract_hash': contract.contract_hash,
@@ -238,11 +253,14 @@ def load_evaluations(root, messages, resolved, *, audit_review=None):
             [r['id'] for r in plan['checks']] != [r['id'] for r in resolved['checks']]):
         raise ValueError('evaluation plan differs from frozen spec')
     loaded = []
+    scripted = scripted_fact_checks(resolved['checks'])
     conditional = {r['id'] for r in resolved['checks'] if r.get('trigger') == 'clarification'}
     for row, spec in zip(plan['checks'], resolved['checks']):
         directory = root / 'evaluations' / row['id']
         c, document = load_contract_document(directory / 'contract.json')
         policy = load_questions(directory / 'followup-plan.json', c)
+        if uses_authored_facts(policy) and row['id'] not in scripted:
+            raise ValueError('Scripted fact grading requires authored choices and an independent factual question')
         evidence=contract_evidence(messages,resolved['checks'],spec,resolved.get('evaluation_context','shared'),
             structured_sessions=document.get('evidence_version')==EVIDENCE_VERSION)
         from pacbench.corpus.contract import review_observations

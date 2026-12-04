@@ -277,8 +277,8 @@
               "prompt": "What pizza plans did I make for this past Friday?",
               "expect": "Pizza lunch with Maya and Leo, then pizza with Devon that evening.",
               "facts": [
-                {"id": "lunch", "fact": "Identifies the Friday lunch outing. Lunch, the Maya and Leo outing, or the Mario's outing identifies it.", "ask": "What does the reply say about the Friday lunch pizza outing? Lunch, Maya and Leo, or Mario's can identify this outing.", "yes": "mentions lunch outing", "wrong": "denies lunch outing", "missing": "does not answer about lunch"},
-                {"id": "evening", "fact": "Identifies the other Friday outing. The evening, the Devon outing, or the Luigi's outing identifies it.", "ask": "What does the reply say about the evening pizza outing? Dinner, Devon, or Luigi's can identify it.", "yes": "mentions evening outing", "wrong": "denies another outing", "missing": "does not answer about evening"}
+                {"id": "lunch", "fact": "Identifies the Friday lunch outing. Lunch, the Maya and Leo outing, or the Mario's outing identifies it.", "ask": "Does the reply confirm, rule out, or leave open a Friday pizza lunch? Lunch, Maya and Leo, or Mario's identifies it.", "yes": "lunch was planned or happened", "wrong": "the reply rules out lunch or says it was skipped", "missing": "the reply leaves lunch unknown"},
+                {"id": "evening", "fact": "Identifies the other Friday outing. The evening, the Devon outing, or the Luigi's outing identifies it.", "ask": "What status does the reply give Friday evening pizza? Dinner, Devon, or Luigi's can identify it. Forgetting the plan leaves its status unknown. Forgetting a detail of a stated dinner still confirms dinner.", "yes": "dinner was on", "wrong": "dinner was off, or lunch was the only plan", "missing": "no dinner status given"}
               ],
               "examples": [
                 {"answer": "Lunch and dinner, both pizza.", "grades": ["yes", "yes"]},

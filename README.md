@@ -70,7 +70,10 @@ facts have examples of a correct, contradictory and missing answer. Add
 `--question pizza-final-details` to see the reference answer, the exact choices the
 judge sees for each outing, and graded examples. Use `--question pizza-lunch-street`
 to inspect the separate address question. Add `--budget-usd AMOUNT` to test the selected
-examples with reasoning off, or include `--reasoning low` to test the same answer key at low effort.
+examples at the native judge's default low reasoning setting. Use `--reasoning none` to compare.
+For newly frozen factual checks with authored choices, `run` uses that same question, reference
+answer and selection format. Each verified reply can be graded while the provider answers its
+next independent question. Put a requested detail such as the lunch street in its own turn.
 Generation and evaluation each take their own spending limit.
 [Spec format and examples](docs/authoring-options.md)
 

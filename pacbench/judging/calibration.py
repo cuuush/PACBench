@@ -9,7 +9,7 @@ from pacbench.corpus.prepare import local_clock, normalize_week
 from pacbench.corpus.sources import read_spec
 from pacbench.evidence_store import binding_digest, read_json, save
 from pacbench.gateway_client import cli_inference_route, client_settings
-from pacbench.judging.facts import VERDICTS, fact_response_format, grade_facts
+from pacbench.judging.facts import FACT_TOKEN_LIMIT, VERDICTS, fact_response_format, grade_facts
 from pacbench.judging.grade import UnusableJudgeResponse
 from pacbench.model_calls import ModelClient
 from pacbench.openrouter_route import ENDPOINT, MODEL
@@ -59,7 +59,7 @@ def main(argv=None):
     parser.add_argument('--question', metavar='ID', help='show and test the examples for one question')
     parser.add_argument('--output', type=Path, help='new directory for examples and results')
     parser.add_argument('--budget-usd', help='test the examples using a bounded OpenRouter session')
-    parser.add_argument('--reasoning', choices=('none', 'low'), default='none', help='reasoning effort for the calibration judge')
+    parser.add_argument('--reasoning', choices=('none', 'low'), default='low', help='reasoning effort for the calibration judge (default: low)')
     args = parser.parse_args(argv)
     try:
         cases = examples(read_spec(args.spec), args.week_start, question_id=args.question)
@@ -97,7 +97,7 @@ def main(argv=None):
         save(output / 'examples.json', plan)
         base, token = client_settings('pacbench-judge')
         judge = ModelClient(key=token, model=MODEL, record_dir=output / 'model-calls',
-                            url=base + '/chat/completions', max_tokens=2048,
+                            url=base + '/chat/completions', max_tokens=FACT_TOKEN_LIMIT,
                             reasoning_effort=args.reasoning, max_attempts=1)
         rows = []
         report = {'state': 'running', 'cases_hash': plan['cases_hash'], 'model': MODEL,

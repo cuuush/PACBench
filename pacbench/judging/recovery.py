@@ -11,6 +11,7 @@ from pacbench.context_isolation import judge_question
 from pacbench.evidence_store import binding_digest as digest
 from pacbench.evidence_store import save
 from pacbench.gateway_client import require_live_cost_boundary
+from pacbench.judging.facts import AUTHORED_FACT_PROTOCOL
 from pacbench.judging.grade import (
     LEGACY_JUDGE_PROTOCOL,
     VERDICTS,
@@ -34,11 +35,17 @@ def model_json(model, prompt, records=None):
     return json.loads(response.text if isinstance(response, ModelOutput) else response)
 
 
-def freeze_policy(contract, path: Path) -> dict:
+def scripted_policy(contract):
+    return {'protocol_version': 4, 'judge_protocol': AUTHORED_FACT_PROTOCOL,
+            'contract_hash': contract.contract_hash, 'claim_ids': [c.id for c in contract.claims],
+            'eligibility_policy': 'scripted-questions-only'}
+
+
+def freeze_policy(contract, path: Path, *, scripted=False) -> dict:
     """Bind the recovery policy before testing, without spending on unused questions."""
     if path.exists():
         return load_questions(path, contract)
-    body = {'protocol_version': 3, 'contract_hash': contract.contract_hash,
+    body = scripted_policy(contract) if scripted else {'protocol_version': 3, 'contract_hash': contract.contract_hash,
             'authoring_revision': 'specific-missing-facts-v3',
             'minimum_initial_correct': 1,
             'eligibility_policy': 'natural-omissions-v1',
@@ -57,7 +64,9 @@ def validate_policy(plan: dict, contract) -> dict:
     body = {k: v for k, v in plan.items() if k != 'plan_hash'}
     if plan.get('plan_hash') != digest(body) or plan.get('contract_hash') != contract.contract_hash:
         raise ValueError('follow-up plan hash/contract mismatch')
-    if (plan.get('protocol_version') != 3 or
+    if body == scripted_policy(contract):
+        return plan
+    if ('judge_protocol' in plan or plan.get('protocol_version') != 3 or
             plan.get('authoring_revision') != 'specific-missing-facts-v3' or
             plan.get('minimum_initial_correct') != 1 or
             plan.get('eligibility_policy') != 'natural-omissions-v1' or

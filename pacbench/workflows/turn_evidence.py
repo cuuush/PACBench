@@ -10,6 +10,7 @@ from pacbench.context_isolation import judge_question
 from pacbench.evidence_store import file_sha as checkpoint_file_sha
 from pacbench.gateway_reuse import tree_manifest
 from pacbench.hermes_gateway import GatewayLifecycleError, _live
+from pacbench.judging.facts import uses_authored_facts
 from pacbench.judging.grade import LEGACY_DIAGNOSTIC_VERSION
 from pacbench.judging.recovery import tool_profile
 from pacbench.providers.memcal.source import verify_captured_driver
@@ -422,21 +423,30 @@ def session_key(row, context):
     return row.get('session') or ('shared' if context == 'shared' else row['id'])
 
 
-def fresh_state():
-    return {'history': [], 'previous': None, 'session': None,
+def fresh_state(*, keep_history=True):
+    return {'history': [] if keep_history else None, 'previous': None, 'session': None,
             'session_started_at': None,
             'path': {'source_fallback': False, 'unclassified': False}, 'failed': None}
+
+
+def evaluation_sessions(checks, context):
+    keys = {session_key(row, context) for row, _, _ in checks}
+    history = {session_key(row, context) for row, _, policy in checks if not uses_authored_facts(policy)}
+    return {key: fresh_state(keep_history=key in history) for key in keys}
 
 
 def advance(state, turn, directory, provenance_version='source-provenance-v1'):
     if state['session_started_at'] is None:
         state['session_started_at'] = turn.session_started_at or turn.at
-    state['history'] = extend_history(state['history'], turn)
+    if state['history'] is not None:
+        state['history'] = extend_history(state['history'], turn)
     state['path'] = extend_path(state['path'], turn, provenance_version)
     state['previous'], state['session'] = turn, turn.session_id
     if 'strict' in state:
         from pacbench.source_policy import classify_retention as classify
         state['strict']=classify(state.get('provider_name',directory.parents[1].name),turn,state['strict'])['state']
+    if state['history'] is None:
+        return  # Every question in this session is scripted and has no automatic follow-up.
     follow = directory / 'followups/combined/turn.json'
     if follow.exists():
         next_turn = harness.TurnResult(**json.loads(follow.read_text()))

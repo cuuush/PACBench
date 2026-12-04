@@ -140,10 +140,11 @@ class ModelClient:
         self.max_attempts=max_attempts
         self.url = url
 
-    def __call__(self, prompt: str) -> ModelOutput:
-        return self.complete([{"role": "user", "content": prompt}])
+    def __call__(self, prompt: str, **options) -> ModelOutput:
+        return self.complete([{"role": "user", "content": prompt}], **options)
 
-    def complete(self, messages: list[dict[str, str]], *, response_format: dict | None = None) -> ModelOutput:
+    def complete(self, messages: list[dict[str, str]], *, response_format: dict | None = None,
+                 max_tokens: int | None = None) -> ModelOutput:
         request_body = {"model": self.model, "temperature": self.temperature,
                         "messages": messages}
         if self.reasoning_effort is not None:
@@ -152,8 +153,10 @@ class ModelClient:
             request_body["response_format"] = response_format
         elif self.json_mode:
             request_body["response_format"] = {"type": "json_object"}
-        if self.max_tokens is not None:
-            request_body["max_tokens"] = self.max_tokens
+        if max_tokens is not None and (type(max_tokens) is not int or max_tokens < 1):
+            raise ValueError('Chat output token limit must be a positive integer')
+        if self.max_tokens is not None or max_tokens is not None:
+            request_body["max_tokens"] = min(n for n in (self.max_tokens, max_tokens) if n is not None)
         if self.streaming:
             request_body.update(stream=True,stream_options={'include_usage':True})
         return self._request(request_body, protocol="chat")

@@ -213,6 +213,111 @@ def correct_judge(prompt):
     return json.dumps({'verdicts': [{'id': c['id'], 'verdict': 'correct', 'reason': 'Synthetic harness judgment.'} for c in claims], 'recovery':[{'id':c['id'],'kind':'provided','reason':'Synthetic classification.'} for c in claims]})
 
 
+@pytest.mark.parametrize('first_reply', ['complete', 'truncated', 'missing_field'])
+def test_authored_facts_overlap_and_replay_one_verified_judgment_per_answer(tmp_path, first_reply, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from threading import Event
+    from pacbench.evidence_store import read_json, save
+    from pacbench.judging.calibration import examples
+    from pacbench.judging.facts import AUTHORED_FACT_PROTOCOL, FACT_TOKEN_LIMIT
+    from pacbench.model_calls import ModelOutput
+    from tests.test_week import runner_result
+
+    cases = examples(json.loads(Path('specs/pizza_week.json').read_bytes()))
+    plans = next(c for c in cases if c['question_id'] == 'pizza-final-details' and c['expected'] == ['yes', 'missing'])
+    street = next(c for c in cases if c['question_id'] == 'pizza-lunch-street' and c['expected'] == ['yes'])
+    checks = []
+    for case in (plans, street):
+        row = {'id': case['question_id'], 'at': case['at'], 'expect': case['reference'], 'judge_choices': case['choices']}
+        claims = tuple(ContractClaim(f'fact-{i}', f, ('m1',)) for i, f in enumerate(case['facts'], 1))
+        contract = EvaluationContract(claims, case['question'], 'source', row['id'])
+        checks.append((row, contract, freeze_policy(contract, tmp_path / row['id'], scripted=True)))
+    grading_plans, answered_street = Event(), Event()
+    calls = []
+    def native(question, **kw):
+        assert 'on_answer_ready' not in kw
+        if question == street['question']:
+            assert grading_plans.wait(3)
+            answered_street.set()
+        return runner_result(question, kw, answer=(plans if question == plans['question'] else street)['answer'])
+    def judge(prompt, *, response_format, max_tokens):
+        payload = json.loads(prompt.split('\n', 1)[1])
+        case = plans if payload['user_question'] == plans['question'] else street
+        calls.append(case['question_id'])
+        assert payload['reply_to_check'] == case['answer'] and max_tokens == FACT_TOKEN_LIMIT
+        if case is plans:
+            grading_plans.set()
+            assert answered_street.wait(3)
+        fields = {r['id']: r[label] for r, label in zip(case['choices'], case['expected'], strict=True)}
+        if case is plans and first_reply == 'missing_field':
+            fields.pop('evening')
+        text = json.dumps(fields)
+        finish = 'length' if case is plans and first_reply == 'truncated' else 'stop'
+        model_file = tmp_path / 'model-calls' / (case['question_id'] + '.json')
+        save(model_file, {'status': 'ok', 'text': text, 'request': {'messages': [{'role': 'user', 'content': prompt}],
+             'response_format': response_format, 'max_tokens': max_tokens},
+             'response': {'choices': [{'finish_reason': finish, 'message': {'content': text}}]}})
+        return ModelOutput(text, 'synthetic', {}, str(model_file))
+    def evidence(_):
+        pytest.fail('Authored answer checks must not assemble the diagnostic evidence prompt')
+    monkeypatch.setattr('pacbench.workflows.turn_evidence.extend_history',
+                        lambda *_: pytest.fail('A scripted-only session copied prior replies'))
+    root = tmp_path / 'repeat-1/memory'
+    with ThreadPoolExecutor(3) as pool:
+        result = run_checks(checks, 'shared', root, judge, '', {}, question_dir=tmp_path / 'q',
+                            run_turn=native, evidence_by_id=evidence, judge_pool=pool, concurrent_judge=judge)
+    assert calls == [plans['question_id'], street['question_id']]
+    assert [r['verdict'] for r in result['checks']] == ['fail' if first_reply == 'complete' else None, 'pass']
+    assert not list(root.glob('turns/*/followups'))
+    assert not audit_checks(checks, 'shared', root, evidence_by_id=evidence)
+    directory = root / 'turns' / street['question_id']
+    assert read_json(directory / 'grade.json')['judge_protocol'] == AUTHORED_FACT_PROTOCOL
+    model_path = tmp_path / 'model-calls' / (street['question_id'] + '.json')
+    call = read_json(model_path)
+    call['request']['response_format'] = {'type': 'json_object'}
+    save(model_path, call)
+    assert audit_checks(checks, 'shared', root, evidence_by_id=evidence)
+    if first_reply == 'complete':
+        with pytest.raises(ValueError, match='model receipt'):
+            run_checks(checks, 'shared', root, judge, '', {}, question_dir=tmp_path / 'q',
+                       run_turn=native, resume_prefix=2)
+
+
+def test_freezing_choices_keeps_previous_policies_and_clarification_parents(tmp_path):
+    from pacbench.corpus.evaluation import freeze_evaluations, load_evaluations
+
+    at = '2026-10-22T10:00:00-04:00'
+    statement = 'Breakfast is at the cafe.'
+    fact = {'id': 'place', 'fact': statement, 'ask': 'Which place?', 'yes': 'the cafe',
+            'wrong': 'another place', 'missing': 'no place given'}
+    rows = [{'id': name, 'prompt': 'Where is breakfast?', 'expect': statement, 'facts': [fact]}
+            for name in ('parent', 'reply', 'independent')]
+    rows[1].update(trigger='clarification', depends_on='parent')
+    resolved = {**resolve_checks({'checks': rows}, at, ''), 'question_at': at}
+    observations = [{'source_id':'m1', 'written_at':at, 'collected_at':at, 'sender':'Me', 'text':statement}]
+    def model(prompt):
+        if 'Check this evaluation prompt' in prompt:
+            return '{"safe":true,"faithful":true,"elicits_all":true,"reason":"Synthetic review"}'
+        if 'Review each proposed claim' in prompt:
+            return '{"complete":true,"reviews":[{"id":"fact-1","supported":true,"relevant":true,"unambiguous":true,"reason":"Synthetic review"}]}'
+        return json.dumps({'claims': [{'id':'fact-1', 'statement': statement, 'evidence':['m1']}]})
+    freeze_evaluations(resolved, observations, None, _combined_fixture(model), tmp_path)
+    _, checks = load_evaluations(tmp_path, observations, resolved)
+    assert [p['protocol_version'] for _, _, p in checks] == [3, 4, 4]
+    from pacbench.workflows.turn_evidence import evaluation_sessions
+    assert evaluation_sessions(checks, 'shared')['shared']['history'] == []
+    assert evaluation_sessions(checks, 'isolated')['independent']['history'] is None
+    saved = tmp_path / 'evaluations/independent/followup-plan.json'
+    saved.unlink()
+    old = freeze_policy(checks[-1][1], saved)
+    freeze_evaluations(resolved, observations, None, _combined_fixture(model), tmp_path, resume=True)
+    assert load_evaluations(tmp_path, observations, resolved)[1][-1][2] == old
+    resolved['checks'][-1]['judge_choices'][0]['wrong'] = 'the cafe'
+    with pytest.raises(ValueError, match='distinct choices'):
+        load_evaluations(tmp_path, observations, resolved)
+
+
 @pytest.mark.parametrize(('tool_blocks', 'expected'), [(0, 'ungraded'), (1, 'failed'), (None, 'failed')])
 def test_native_verification_failure_is_distinct_from_a_tool_denial(tmp_path, tool_blocks, expected):
     def runner(prompt, **kw):

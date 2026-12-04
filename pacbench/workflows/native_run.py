@@ -24,6 +24,7 @@ from pacbench.gateway_client import (
     load_driver,
     require_live_cost_boundary,
 )
+from pacbench.judging.facts import AUTHORED_FACT_PROTOCOL, audit_authored_grade, authored_grade, uses_authored_facts
 from pacbench.judging.grade import (
     LEGACY_DIAGNOSTIC_VERSION,
     LEGACY_JUDGE_PROTOCOL,
@@ -42,7 +43,7 @@ from pacbench.usage import tracked_turn
 from pacbench.workflows.turn_evidence import (
     advance,
     diagnostic_inputs,
-    fresh_state,
+    evaluation_sessions,
     session_key,
 )
 from pacbench.workflows.evaluation_report import read_evaluation
@@ -292,6 +293,10 @@ def run(source: Path | None, output: Path, max_messages: int | None = 150,
         plan = freeze_policy(contract, output / "followup-plan.json")
         report["followup_plan_hash"] = plan["plan_hash"]
         report["followup_policy"] = "one combined message for implicit omissions only; wrong answers, explicit misses and admitted retrieval failures are terminal; half recovery credit; source fallback is permitted but earns no retention credit"
+        authored = [r['id'] for r, _, p in evaluations if uses_authored_facts(p)]
+        if authored:
+            report['authored_fact_checks'] = authored
+            report['followup_policy'] = 'Authored fact checks use scripted questions only. Other checks use their frozen recovery policy.'
         report["state"] = "running"
         save(output / "summary.json", report)
     interrupted = False
@@ -657,7 +662,7 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
         check_stop(env.get('PACBENCH_STOP_FILE'))
         kwargs['timeout_s']=turn_timeout_s
         return native_turn(*args, **kwargs)
-    sessions, outcomes = {}, {}
+    sessions, outcomes = evaluation_sessions(checks, context), {}
     report = {'state': 'running', 'context': context, 'checks': []}
     if provider_name:report['provider_name']=provider_name
     if env.get('PACBENCH_STRICT_MEMORY_ONLY',os.environ.get('PACBENCH_STRICT_MEMORY_ONLY'))=='1':report['strict_memory_protocol']='strict-memory-only-v1'
@@ -671,6 +676,12 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
 
     def finish_grade(row, contract, policy, turn, claims, options, state, generate, evidence):
         directory = root / 'turns' / row['id']
+        if uses_authored_facts(policy):
+            grade = authored_grade(row, contract, turn.answer, directory / 'judgment.json',
+                                   root.parent.parent / 'model-calls', generate=generate)
+            save(directory / 'grade.json', grade)
+            return {'state': 'diagnostic', 'verdict': 'pass' if grade['correct'] == len(claims) else 'fail',
+                    'judge_protocol': AUTHORED_FACT_PROTOCOL, 'reason': ''}
         behavior = row.get('kind') == 'behavior'
         outcome = {}
         grade = grade_native_semantic(row['id'], judge_question(turn), turn.answer, claims,
@@ -719,10 +730,12 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
     if resume_prefix:
         previous=read_evaluation(root/'evaluation.json')
         if previous['context']!=context or len(previous['checks'])!=resume_prefix or previous.get('strict_memory_protocol')!=report.get('strict_memory_protocol') or previous.get('provider_name')!=report.get('provider_name'):raise ValueError('Resume prefix differs')
-        for (row,contract,_),item in zip(checks[:resume_prefix],previous['checks']):
+        for (row,contract,policy),item in zip(checks[:resume_prefix],previous['checks']):
             if item['id']!=row['id'] or item['state'] not in {'diagnostic','strict-ungraded'} or item.get('recovery',{}).get('state','complete')!='complete':raise ValueError('Resume requires complete diagnostic prefix')
             directory=root/'turns'/row['id'];turn=harness.TurnResult(**json.loads((directory/'turn.json').read_text()))
-            key=session_key(row,context);state=sessions.setdefault(key,fresh_state())
+            if uses_authored_facts(policy) and item['state'] == 'diagnostic':
+                audit_authored_grade(row, contract, turn.answer, item, directory, root.parent.parent / 'model-calls')
+            key=session_key(row,context);state=sessions[key]
             if provider_name:state['provider_name']=provider_name
             report['checks'].append(item);outcomes[row['id']]=item
             if report.get('strict_memory_protocol'):
@@ -747,7 +760,7 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
         if report['state'] in ('access_blocked', 'budget_blocked', 'interrupted'):
             break
         key = session_key(row, context)
-        state = sessions.setdefault(key, fresh_state())
+        state = sessions[key]
         if provider_name:state['provider_name']=provider_name
         directory = root / 'turns' / row['id']
         item = {'id': row['id'], 'at': row['at'], 'session': key, 'contract_hash': contract.contract_hash,
@@ -765,8 +778,9 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
             try:
                 if before_check is not None:before_check(row, directory)
                 behavior = row.get('kind') == 'behavior'
+                authored = uses_authored_facts(policy)
                 claims = tuple(Claim(c.id, c.statement, c.evidence) for c in contract.claims)
-                evidence = evidence_by_id(row) if callable(evidence_by_id) else evidence_by_id
+                evidence = None if authored else (evidence_by_id(row) if callable(evidence_by_id) else evidence_by_id)
 
                 def grade_options(answer):
                     inputs = (diagnostic_inputs(answer, contract, evidence, diagnostic_version=diagnostic_version)
@@ -776,19 +790,19 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                                 diagnostic_version=diagnostic_version, judge_protocol=judge_protocol)
 
                 independent = (judge_pool is not None and row['id'] not in guarded_prerequisites and
-                               (behavior or len(claims) == 1))
+                               (authored or behavior or len(claims) == 1))
                 pending = {}
                 def on_answer_ready(answer):
                     check_stop(env.get('PACBENCH_STOP_FILE'))
                     prompt = judge_prompt(judge_question(answer), answer.answer, claims, **grade_options(answer))
                     pending[prompt] = judge_pool.submit(concurrent_judge, prompt)
 
-                def grade_answer(prompt, replies=pending, fallback=concurrent_judge if independent else judge):
+                def grade_answer(prompt, replies=pending, fallback=concurrent_judge if independent else judge, **kwargs):
                     # Consume early work only if the final, independently verified inputs match exactly.
                     check_stop(env.get('PACBENCH_STOP_FILE'))
-                    return replies[prompt].result() if prompt in replies else fallback(prompt)
+                    return replies[prompt].result() if prompt in replies else fallback(prompt, **kwargs)
 
-                early = {'on_answer_ready': on_answer_ready} if preview_grades else {}
+                early = {'on_answer_ready': on_answer_ready} if preview_grades and not authored else {}
                 turn = tracked_turn(run_turn, contract.question, usage_path=directory / 'usage.json', at=row['at'],
                     home=root / 'hermes-home', allowlist=allowlist, extra_env=env, timeout_s=turn_timeout_s,
                     session_id=state['session'], session_started_at=state['session_started_at'], **early)
@@ -823,11 +837,10 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                             advance(state,turn,directory,provenance_version)
                             save(directory/'status.json',item)
                             continue
-                    args = (row, contract, policy, turn, claims, grade_options(turn), state.copy(),
+                    args = (row, contract, policy, turn, claims, {} if authored else grade_options(turn), state.copy(),
                             grade_answer, evidence)
                     if independent:
-                        # A single criterion cannot be both correct and implicitly missed.
-                        # Behavioral checks have no recovery. Neither can add a native turn.
+                        # These grades cannot add a native turn to the conversation.
                         if len(grading_jobs) == 2:
                             stop = collect_grade(next(as_completed(grading_jobs)))
                             if stop is not None:

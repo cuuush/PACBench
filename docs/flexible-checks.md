@@ -9,7 +9,11 @@ Put conversations under the weekday where they happen. Each has an `id`, a human
   "turns": [
     {"id": "plans", "prompt": "What pizza plans do I have tomorrow?",
      "expect": "Lunch with Maya and Leo, then dinner with Devon.",
-     "facts": ["Identifies the lunch outing.", "Identifies the evening outing."]},
+     "facts": [{"id": "lunch", "fact": "Identifies the lunch outing.", "ask": "What does the reply say about lunch?",
+                "yes": "mentions the lunch outing", "wrong": "rules out lunch", "missing": "no lunch plan given"},
+               {"id": "dinner", "fact": "Identifies the evening outing.", "ask": "What does the reply say about dinner?",
+                "yes": "mentions the dinner outing", "wrong": "rules out dinner", "missing": "no dinner plan given"}],
+     "examples": [{"answer": "Lunch and dinner, both pizza.", "grades": ["yes", "yes"]}]},
     {"id": "lunch-street", "prompt": "What street is the lunch place on?",
      "expect": "Pine Street.",
      "facts": [{"id": "street", "fact": "The lunch place is on Pine Street.",
@@ -22,7 +26,7 @@ Put conversations under the weekday where they happen. Each has an `id`, a human
 }
 ```
 
-Run `python -m pacbench calibrate specs/pizza_week.json` to inspect every example and expected label offline. Add `--budget-usd AMOUNT` to test them through OpenRouter with reasoning off. Start with the reference answer in `expect`. For each requested detail, write the question the judge should answer about the reply and its three possible readings. The judge selects one option for each detail in one call. Code maps selections to grades and checks them against the author's examples. Include a short paraphrase, a plausible wrong value and an omission where they could be confused. The reviewed 17-question week remains available as `run pizza-week`.
+Run `python -m pacbench calibrate specs/pizza_week.json` to inspect every example and expected label offline. Add `--budget-usd AMOUNT` to test them through OpenRouter at low reasoning. Use `--reasoning none` to compare. Start with the reference answer in `expect`. For each requested detail, write one question about the reply and three possible readings. Include a short paraphrase, a plausible wrong value and an omission in the answer key.
 
 Turns in the same conversation resume one actual Hermes session. A different conversation ID starts fresh while preserving the provider's memory. Reuse an ID on a later day to resume it. Each turn can override `time`; otherwise turns are two minutes apart. Planned story turns are distinct from omission-recovery follow-ups.
 
@@ -30,7 +34,9 @@ Preparation derives independently assessable criteria from each expectation, ver
 
 Use `run --plan` to inspect each frozen question, fact ID, statement and source reference before starting providers. When authoring a fact, identify its person or event and specify whether it describes the original, proposed or agreed plan. Keep independently gradable details in separate facts.
 
-For “Are we getting pizza?”, “Yep” answers the question in full. Ask “What day?” to check Friday. If the question itself is “Are we getting pizza Friday?”, a plain “Yep” confirms the Friday plan. `grade_facts` checks the ordered facts in one request and maps the resulting labels back to their IDs. Native evaluation also measures recovery and retrieval evidence.
+For “Are we getting pizza?”, “Yep” answers the question in full. Ask “What day?” to check Friday. For “Are we getting pizza Friday?”, a plain “Yep” confirms the Friday plan.
+
+Newly prepared recall questions with authored choices use `authored-fact-choices-v1`. The native judge sees the public question, its local date, the reference answer, the candidate reply and the options. One request returns one selection per field. The audit replays those selections from the recorded model response. A truncated or malformed selection leaves the turn ungraded. This protocol measures factual answer quality. Additional detail comes from explicit questions in the spec. Native session, source access and write evidence remain available in the run artifacts.
 
 ```python
 from pacbench.judging.facts import grade_facts
@@ -53,7 +59,7 @@ Use `requires: ["earlier-turn-id"]` when a later test assumes a public instructi
 
 For Supermemory and OpenViking, a dependent fresh session also waits for the accepted native document/task to finish processing. This uses read-only status APIs and saved receipts, without flushing or resubmitting data. A simulated hour does not advance a real backend's queue. A failed or unavailable completion receipt leaves the dependent question ungraded. Native defaults and the daily budget still apply.
 
-New native trials declare `semantic-judge-date-scope-v2`, which judges upcoming plans against the simulated question date. A receipted malformed response may receive one fresh complete retry; retain both attempts. Contract errors and gateway failures do not trigger that retry. Corrective reviews preserve original judgments and use separately audited, versioned overlays; reviewed semantic scores and original retention/source penalties remain distinct. Each turn gets pass/fail for judged behavior. Malformed judges, missing script truth and execution errors remain ungraded with a reason. Independent conversations continue; unavailable dependent turns skip with a cause. A wrong answer remains a failure and does not stop unrelated checks. Review passes as well as failures while developing.
+The frozen 17-question `pizza-week`, plain factual rubrics, behavioral turns and questions that can trigger a scripted clarification use the full diagnostic judge. Its date-scoped protocol assesses upcoming plans against the simulated question date. A malformed response can receive one recorded retry. Each diagnostic gets pass/fail. Missing script truth and execution errors leave the turn ungraded. An unavailable prerequisite skips its dependent turn.
 
 [Omission recovery](followups.md) keeps its original policy: one combined question for silent implicit omissions, partial credit separately, and none for zero recall, incorrect details, explicit misses or admitted lookup failure. Tools, gateway cost windows, native provider work and actual session continuity remain logged. The explorer's **Criteria & judges** view shows the frozen criteria and decisions per answer.
 

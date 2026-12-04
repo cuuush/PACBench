@@ -68,9 +68,10 @@ def plan_run(manifest, output, providers):
         messages, spec, corpus_hash = corpus.messages, corpus.resolved, corpus.corpus_hash
         questions = [{'id': row['id'], 'at': row['at'], 'question': item.question, 'criteria': len(item.claims),
                       'facts': [{'id': c.id, 'statement': c.statement, 'evidence': c.evidence} for c in item.claims],
-                      **({'reference_answer': row['expect'], 'judge_choices': row['judge_choices']}
+                      **({'reference_answer': row['expect'], 'judge_choices': row['judge_choices'],
+                          'followup_policy': policy['eligibility_policy']}
                          if row.get('judge_choices') else {})}
-                     for row, item, _ in corpus.questions]
+                     for row, item, policy in corpus.questions]
         chronological = bool(corpus.evaluations)
     zone = spec.get('timezone') or 'America/New_York'
     days = list(daily_releases(messages, zone))

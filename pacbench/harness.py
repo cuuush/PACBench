@@ -505,14 +505,14 @@ def _recover_tool_results(turn: TurnResult, state_db: Path) -> None:
         return
     try:
         with sqlite3.connect(f"file:{state_db}?mode=ro", uri=True) as db:
+            # A resumed session can hold years of older tool output.
             rows = db.execute(
                 "SELECT tool_name, content FROM messages WHERE session_id = ? "
-                "AND role = 'tool' ORDER BY id", (turn.session_id,)).fetchall()
+                "AND role = 'tool' ORDER BY id DESC LIMIT ?",
+                (turn.session_id, len(turn.tool_results))).fetchall()
     except sqlite3.Error:
         return
-    # A resumed session also contains prior turns' results. Recover only this
-    # turn's trailing messages; do not discard full outputs after a follow-up.
-    rows = rows[-len(turn.tool_results):]
+    rows.reverse()
     if (len(rows) != len(turn.tool_results) or
             any(name != result["tool"] or not isinstance(content, str)
                 for result, (name, content) in zip(turn.tool_results, rows))):

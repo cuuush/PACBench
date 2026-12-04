@@ -302,10 +302,14 @@ def test_resumed_turn_recovers_only_its_full_tool_results(tmp_path):
         db.execute('CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, tool_name TEXT, content TEXT)')
         db.execute("INSERT INTO messages VALUES (1,'recall','tool','memcal_list_days','old result')")
         db.execute("INSERT INTO messages VALUES (2,'recall','tool','memcal_open',?)", ('full detail ' + 'x' * 6000,))
-    t = turn(results=[{'tool': 'memcal_open', 'text': 'clipped', 'truncated': True}])
+        db.execute("INSERT INTO messages VALUES (3,'recall','tool','memcal_list_days','new result')")
+        db.execute("INSERT INTO messages VALUES (4,'other','tool','memcal_list_days','other result')")
+    t = turn(results=[{'tool': 'memcal_open', 'text': 'clipped', 'truncated': True},
+                      {'tool': 'memcal_list_days', 'text': 'preview', 'truncated': True}])
     _recover_tool_results(t, db_path)
     assert t.tool_results[0]['text'] == 'full detail ' + 'x' * 6000
     assert t.tool_results[0]['capture'] == 'hermes_session_db'
+    assert t.tool_results[1]['text'] == 'new result'
 
 
 def test_timeout_preserves_tool_attempts_and_errors(tmp_path, monkeypatch):

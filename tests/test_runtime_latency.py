@@ -195,6 +195,34 @@ def test_clocked_dependency_uses_guarded_judge_before_dispatch(tmp_path):
     assert events == ['answer', 'guarded grade', 'answer', 'independent grade']
 
 
+def test_completed_later_grade_frees_its_slot_while_first_is_still_running(tmp_path):
+    from pacbench.workflows.native_run import run_checks
+    from tests.test_evaluation import checkpoints, correct_judge
+    from tests.test_week import runner_result
+
+    checks = checkpoints(tmp_path)
+    row, contract, policy = checks[-1]
+    for i in (3, 4):
+        checks.append(({**row, 'id': f'event-{i}', 'at': f'2026-09-11T09:0{i}:00-04:00'}, contract, policy))
+    fourth_answer = threading.Event()
+    calls = []
+    def answer(prompt, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 4:
+            fourth_answer.set()
+        return runner_result(prompt, kwargs)
+    def judge(prompt):
+        if checks[0][1].question in prompt:
+            assert fourth_answer.wait(3), 'A finished later grade should free a slot'
+        return correct_judge(prompt)
+
+    with ThreadPoolExecutor(3) as pool:
+        report = run_checks(checks, 'isolated', tmp_path/'arm', judge, '', {}, question_dir=tmp_path/'q',
+                            run_turn=answer, judge_pool=pool, concurrent_judge=judge)
+    assert report['state'] == 'diagnostic'
+    assert [c['id'] for c in report['checks']] == [r['id'] for r, _, _ in checks]
+
+
 def test_live_evaluation_survives_interruption_without_rewriting_prior_turns(tmp_path):
     from pacbench.evidence_store import save
     from pacbench.workflows.evaluation_report import read_evaluation

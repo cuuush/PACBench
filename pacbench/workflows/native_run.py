@@ -1,8 +1,7 @@
 """Run a frozen corpus against native providers and persist each ingestion, turn and grade."""
 from __future__ import annotations
 
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext
 from contextvars import copy_context
 from copy import deepcopy
@@ -652,7 +651,7 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
     if provider_name:report['provider_name']=provider_name
     if env.get('PACBENCH_STRICT_MEMORY_ONLY',os.environ.get('PACBENCH_STRICT_MEMORY_ONLY'))=='1':report['strict_memory_protocol']='strict-memory-only-v1'
     root.mkdir(parents=True, exist_ok=True)
-    grading_jobs = deque()
+    grading_jobs = {}
     # A clocked gateway owns simulated time until its native turn closes.
     preview_grades = judge_pool and not report.get('strict_memory_protocol') and not (root / 'provider-clock.json').exists()
     required_later = {key for row, _, _ in checks for key in [row.get('depends_on'), *row.get('requires', [])] if key}
@@ -688,8 +687,9 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                     **({'score_state':recovery['score_state']} if 'score_state' in recovery else {})})
         return outcome
 
-    def collect_grade():
-        item, directory, future = grading_jobs.popleft()
+    def collect_grade(future):
+        item, directory = grading_jobs.pop(future)
+        stop = None
         try:
             item.update(future.result())
         except (ModelAccessBlocked, SpendingBlocked, OperatorStop) as exc:
@@ -697,13 +697,11 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                     'budget_blocked' if isinstance(exc, SpendingBlocked) else 'interrupted')
             item.update(state='ungraded', verdict=None, error_type=kind, reason=str(exc))
             report.update(state=kind, reason=str(exc))
+            stop = exc
         except Exception as exc:
             item.update(state='ungraded', verdict=None, error_type='execution_or_judge', reason=type(exc).__name__)
         save(directory / 'status.json', item)
-
-    def drain_grades():
-        while grading_jobs:
-            collect_grade()
+        return stop
 
     if resume_prefix:
         previous=read_evaluation(root/'evaluation.json')
@@ -729,8 +727,9 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
         with (root / 'evaluation.json').open('x') as record:
             json.dump(live_report, record)
     for row, contract, policy in checks[resume_prefix:]:
-        while grading_jobs and grading_jobs[0][2].done():
-            collect_grade()
+        for future in tuple(grading_jobs):
+            if future.done():
+                collect_grade(future)
         if report['state'] in ('access_blocked', 'budget_blocked', 'interrupted'):
             break
         key = session_key(row, context)
@@ -813,8 +812,10 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                         # A single criterion cannot be both correct and implicitly missed.
                         # Behavioral checks have no recovery. Neither can add a native turn.
                         if len(grading_jobs) == 2:
-                            collect_grade()
-                        grading_jobs.append((item, directory, judge_pool.submit(finish_grade, *args)))
+                            stop = collect_grade(next(as_completed(grading_jobs)))
+                            if stop is not None:
+                                raise stop
+                        grading_jobs[judge_pool.submit(finish_grade, *args)] = (item, directory)
                         item.update(state='judging', reason='Awaiting independent grade')
                     else:
                         item.update(finish_grade(*args))
@@ -841,7 +842,8 @@ def run_checks(checks, context, root, judge, allowlist, env, *, question_dir, re
                 item.update(state='ungraded',verdict=None,reason=reason,
                     error_type='benchmark_contract' if isinstance(exc,BenchmarkContractError) else 'execution_or_judge')
         save(directory / 'status.json', item)
-    drain_grades()
+    for future in as_completed(grading_jobs):
+        collect_grade(future)
     if report['state'] in ('access_blocked', 'budget_blocked', 'interrupted'):
         save(root / 'evaluation.json', report)
         return report

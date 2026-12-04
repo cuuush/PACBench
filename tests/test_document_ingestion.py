@@ -472,30 +472,31 @@ def test_v5_supermemory_document_audit_binds_namespace_source_and_both_statuses(
         assert audit_supermemory_receipt(broken,'2026-10-05','Exact original raw text')
 
 
-@pytest.mark.parametrize('mode',['pending','done','wrong-source','wrong-namespace'])
+@pytest.mark.parametrize('mode',['pending','done','wrong-source','wrong-namespace','wrong-id','wrong-custom-id','wrong-metadata','wrong-creation','tombstoned'])
 def test_published_local_supermemory_v3_observer_supplies_actual_consolidation(monkeypatch,mode):
     import io
     from types import SimpleNamespace
     from provider_adapters.supermemory_native import document
     from pacbench.native_writes import complete
     metadata={'source':'daily-transcript','collected_at':'2026-10-05T23:00:00-04:00'}
-    original={'id':'source-day','content':'Original source','metadata':metadata,'system':{'status':'done'}}
+    original={'id':'source-day','content':'Original source','metadata':metadata,
+              'system':{'status':'done','createdAt':'2026-10-05T12:00:00.528000Z'}}
     def get(*args):return SimpleNamespace(model_dump=lambda **_:original)
     seen=[]
     def read(request,**kwargs):
         seen.append((request.full_url,request.get_method(),request.data))
-        if request.full_url.endswith('/list'):
-            value={'memories':[{'id':'opaque-native-id','customId':'source-day','containerTags':['native-tag']}],
-                   'pagination':{'currentPage':1,'totalPages':1}}
-        else:
-            value={'id':'opaque-native-id','customId':'source-day',
-                   'containerTags':['other' if mode=='wrong-namespace' else 'native-tag'],
-                   'content':'Changed source' if mode=='wrong-source' else 'Original source',
-                   'metadata':metadata,'status':'done','dreamingStatus':'dreaming' if mode=='pending' else 'done'}
+        value={'id':'' if mode=='wrong-id' else 'opaque-native-id',
+               'customId':'other-day' if mode=='wrong-custom-id' else 'source-day',
+               'containerTags':['other' if mode=='wrong-namespace' else 'native-tag'],
+               'content':'Changed source' if mode=='wrong-source' else 'Original source',
+               'metadata':{} if mode=='wrong-metadata' else metadata,'status':'done',
+               'tombstonedAt':'2026-10-05' if mode=='tombstoned' else None,
+               'createdAt':'2026-10-05T12:04:00Z' if mode=='wrong-creation' else '2026-10-05T12:00:00.528Z',
+               'dreamingStatus':'dreaming' if mode=='pending' else 'done'}
         return io.BytesIO(json.dumps(value).encode())
     monkeypatch.setattr('urllib.request.urlopen',read)
     client=SimpleNamespace(documents=SimpleNamespace(get=get))
-    if mode.startswith('wrong'):
+    if mode not in ('pending','done'):
         with pytest.raises(ValueError,match='differs from v5 source or namespace'):
             document(client,'native-tag','source-day',endpoint='http://127.0.0.1:1234',key='native-local-key')
         return
@@ -503,9 +504,7 @@ def test_published_local_supermemory_v3_observer_supplies_actual_consolidation(m
     assert complete('supermemory',[state])==(mode=='done',False)
     assert raw==original and 'dreamingStatus' not in raw['system']
     assert state['native_completion_witness']['processing_forced'] is False
-    assert [x[1] for x in seen]==['POST','GET']
-    assert seen[0][0].endswith('/v3/documents/list') and seen[1][0].endswith('/v3/documents/opaque-native-id')
-    assert json.loads(seen[0][2])=={'containerTags':['native-tag'],'includeContent':False,'page':1,'limit':100}
+    assert seen == [('http://127.0.0.1:1234/v3/documents/source-day?namespace=native-tag','GET',None)]
 
 
 def test_v5_audit_accepts_only_source_bound_native_v3_completion_witness():

@@ -37,35 +37,23 @@ def completion_witness(endpoint, key, tag, identifier, value=None, *, include_na
     import hashlib
     import json
     import urllib.parse
+    from datetime import datetime
     from urllib.request import Request, urlopen
     if not endpoint.startswith('http://127.0.0.1:'):
         raise ValueError('Native consolidation observer must stay on run-owned loopback')
-    def read(path, body=None):
-        request = Request(endpoint.rstrip('/')+path,
-            data=json.dumps(body).encode() if body is not None else None,
-            headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'})
-        with urlopen(request, timeout=10) as response:
-            return json.load(response)
-    matches=[]
-    page=1
-    while True:
-        listed=read('/v3/documents/list',{'containerTags':[tag], 'includeContent':False,'page':page,'limit':100})
-        rows=listed.get('memories');pagination=listed.get('pagination',{})
-        pages=pagination.get('totalPages',pagination.get('total_pages'))
-        current=pagination.get('currentPage',pagination.get('current_page'))
-        if (not isinstance(rows,list) or type(pages) not in (int,float) or pages!=int(pages)
-                or not 0<=pages<=10000 or current!=page):
-            raise ValueError('Native consolidation listing is incomplete')
-        matches.extend(item for item in rows if item.get('customId',item.get('custom_id'))==identifier
-                       and tag in item.get('containerTags',item.get('container_tags',[])))
-        if page>=pages:break
-        page+=1
-    if len(matches)!=1 or not isinstance(matches[0].get('id'),str):
-        raise ValueError('Native consolidation document mapping is not unique')
-    native_id=matches[0]['id']
-    native=read('/v3/documents/'+urllib.parse.quote(native_id,safe=''))
-    if (native.get('id')!=native_id or native.get('customId',native.get('custom_id'))!=identifier
-            or tag not in native.get('containerTags',native.get('container_tags',[]))
+    # The native GET resolves both opaque and public IDs inside the requested
+    # namespace. One lookup also returns the physical ID used in the receipt.
+    url = endpoint.rstrip('/') + '/v3/documents/' + urllib.parse.quote(identifier, safe='')
+    request = Request(url + '?' + urllib.parse.urlencode({'namespace':tag}),
+                      headers={'Authorization':'Bearer '+key})
+    with urlopen(request, timeout=10) as response:
+        native = json.load(response)
+    native_id = native.get('id')
+    tags = native.get('containerTags', native.get('container_tags'))
+    created = ((value or {}).get('system') or {}).get('createdAt')
+    if (not isinstance(native_id,str) or not native_id or native.get('customId',native.get('custom_id'))!=identifier
+            or not isinstance(tags,list) or tag not in tags or native.get('tombstonedAt',native.get('tombstoned_at'))
+            or created and datetime.fromisoformat(created) != datetime.fromisoformat(native['createdAt'])
             or value is not None and (native.get('content')!=value.get('content') or native.get('metadata')!=value.get('metadata'))):
         raise ValueError('Native consolidation witness differs from v5 source or namespace')
     phase=native.get('dreamingStatus',native.get('dreaming_status'))

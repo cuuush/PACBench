@@ -136,7 +136,7 @@ def plan_config(root, model, base, key, *, db_port):
     """Build Honcho native environment overrides without launching services."""
     source=Path(__file__).resolve().parents[1]/'vendor/honcho-local'
     config={'transport':'openai','model':model,'overrides':{'base_url':base,'api_key_env':'PACBENCH_MEMORY_API_KEY'}}
-    return {'PYTHONPATH':str(source), 'HONCHO_CONFIG_TOML_DISABLED':'1',
+    return {'PYTHONPATH':os.pathsep.join((str(source), str(source.parents[1]))), 'HONCHO_CONFIG_TOML_DISABLED':'1',
         'DB_CONNECTION_URI':f'postgresql+psycopg://postgres:postgres@127.0.0.1:{db_port}/postgres',
         'AUTH_USE_AUTH':'false','CACHE_ENABLED':'false','SENTRY_ENABLED':'false','TELEMETRY_ENABLED':'false',
         'LLM_OPENAI_API_KEY':key,'PACBENCH_MEMORY_API_KEY':key,'LLM_OPENAI_BASE_URL':base,
@@ -289,7 +289,6 @@ print(json.dumps({'native_defaults_verified':deriver_limit is None and deriver_t
                  'deriver':processing,
                  'llm_default_max_tokens':settings.LLM.DEFAULT_MAX_TOKENS,**week}))
 '''
-    child['PYTHONPATH']=str(source)+os.pathsep+str(Path(__file__).resolve().parents[1])
     child['PACBENCH_EXPECTED_MODEL']=model
     # Use the exact tokenizer already bundled by the installed LiteLLM runtime.
     # Native tiktoken cache loading/hash verification is unchanged; no network

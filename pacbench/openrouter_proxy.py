@@ -10,6 +10,7 @@ import hmac
 import json
 import re
 import secrets
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -163,6 +164,8 @@ def make_server(port, token, api_key, budget, *, send=None):
                 pass
 
     class TaskHTTPServer(ThreadingHTTPServer):
+        # Provider workers share this listener and can connect in the same burst.
+        request_queue_size = socket.SOMAXCONN
         # Native background work can outlive its client. Drain requests and
         # settle their usage before a normal task-proxy shutdown completes.
         daemon_threads = False

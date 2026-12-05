@@ -15,6 +15,7 @@ from pathlib import Path
 from pacbench import harness
 from pacbench.evidence_store import save
 from pacbench.gateway_client import client_settings, require_live_cost_boundary
+from pacbench.process_cleanup import wait_child
 from pacbench.provider_versions import memcal_source
 from pacbench.providers import ACTIVE_PROVIDERS, RETIRED_PROVIDERS, require_not_retired
 
@@ -377,7 +378,7 @@ def probe(root: Path, provider: str, env: dict, *, smoke: bool = False, smoke_ti
                         deadline = time.monotonic() + smoke_timeout_s
                         reader.settimeout(smoke_timeout_s)
                         result['read_only_smoke'] = json.loads(receipts.readline())
-                    if process.wait(timeout=max(0, deadline - time.monotonic())):
+                    if wait_child(process, max(0, deadline - time.monotonic())):
                         raise ValueError("native probe process failed")
                 except BaseException:
                     process.kill()

@@ -265,6 +265,9 @@ class Budget:
     def _reserve(self, row, request, bound, peer_ports, queued):
         if row['project'] in self._closed_projects:
             raise ProjectClosed(self._closed_projects[row['project']])
+        # Only this broker can free room in its run. Equal reservations can share the failed check.
+        if self._run_owned and bound in self._waiting_bounds:
+            return False
         cap = _money(self.config['cap'])
         with self.ledger.write() as db:
             total, stop, denied = db.execute('SELECT accounted,stopped,auth_blocked FROM run').fetchone()

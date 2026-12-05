@@ -156,6 +156,7 @@ def test_run_owned_budget_checks_pending_settlement_before_terminal_refusal(tmp_
 def test_permanent_refusal_releases_waiters_while_dispatched_work_settles(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
+    from unittest.mock import Mock
     from pacbench.run_budget import BudgetRefused
 
     b = Budget(tmp_path / 'ledger.json', cap='0.00017', context_tokens=100, prompt_per_million='1',
@@ -179,16 +180,25 @@ def test_permanent_refusal_releases_waiters_while_dispatched_work_settles(tmp_pa
         pytest.fail('unfunded request reached upstream')
 
     monkeypatch.setattr(b, '_reserve', observe)
-    with ThreadPoolExecutor(2) as workers:
+    with ThreadPoolExecutor(3) as workers:
         active = workers.submit(b.request, 'active', {'model': MODEL, 'max_tokens': 20}, slow)
         try:
             assert entered.wait(2)
             pending = workers.submit(b.request, 'waiting', {'model': MODEL, 'max_tokens': 10}, unexpected)
             assert queued.wait(2)
+            arrived = Event()
+            write = Mock(wraps=b.ledger.write)
+            monkeypatch.setattr(b.ledger, 'write', write)
+            same_bound = workers.submit(b.request, 'also-waiting', {'model': MODEL, 'max_tokens': 10},
+                                        unexpected, abandoned=arrived.set)
+            assert arrived.wait(2)
+            with b._settled:
+                write.assert_not_called()
             with pytest.raises(BudgetRefused):
                 b.request('over-cap', {'model': MODEL, 'max_tokens': 50}, unexpected)
-            with pytest.raises(BudgetRefused):
-                pending.result(timeout=2)
+            for waiting in (pending, same_bound):
+                with pytest.raises(BudgetRefused):
+                    waiting.result(timeout=2)
             assert not active.done()
         finally:
             finish.set()

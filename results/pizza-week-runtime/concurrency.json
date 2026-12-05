@@ -1,0 +1,210 @@
+{
+  "implementation": "728383b0f8dfd9a84bd92c880f4dc58fd986ab30",
+  "prior_branch_tip": "b43a3f860883191921a75bed9e7f38e678775c97",
+  "frozen_plan_sha256": "406f8f78536c9d759a0d4b8d05e620389e26018a9cc4fd10e2b54390bf6b41a8",
+  "frozen_preparation": "pass",
+  "paid_inference_requests": 0,
+  "historical_runtime_bounds": {
+    "scope": "Apply the nominal cap of the original nine-provider run to its exact ledger spans. Keep the same request set, output limits and observed service durations. Treat all work as parallelizable and the entire nominal cap as available throughout. These are necessary time bounds for that recorded incomplete workload.",
+    "source_ledger_sha256": "3475732a13e2697a1c6c32750d1e8a9dbf3e7621e01a8d685263bd6d7cfc6df3",
+    "actual_calls": 645,
+    "recorded_request_seconds": "6254.097579",
+    "by_role": {
+      "memory": {
+        "calls": 298,
+        "service_seconds": "1776.416315"
+      },
+      "driver": {
+        "calls": 241,
+        "service_seconds": "602.492630"
+      },
+      "judge": {
+        "calls": 106,
+        "service_seconds": "3875.188634"
+      }
+    },
+    "observed_peak_concurrent_requests": 6,
+    "observed_peak_held_usd": "0.6415302656",
+    "historical_run_cap_usd": "0.704964",
+    "capture_grade_count": 97,
+    "historical_weighted_reservation_usd_seconds": "997.1246805411616032",
+    "historical_weighted_lower_bound_s": 1414.433475384788,
+    "current_weighted_reservation_usd_seconds": "836.1294854417758400",
+    "current_weighted_lower_bound_s": 1186.0598348877047,
+    "current_largest_reservation": {
+      "usd": "0.1438646272",
+      "calls": 407,
+      "service_seconds": "5107.762047",
+      "maximum_simultaneous_with_historical_cap": 4,
+      "wall_lower_bound_s": 1276.94051175
+    },
+    "minimum_mean_concurrency_for_900s": 6.94899731,
+    "minimum_nominal_reservable_capacity_usd_for_900s": "0.9290327616019731555555555556",
+    "formula": "Summed service seconds at the largest reservation divided by the number of those reservations that fit at once. For the weighted bound, sum reservation USD times call duration and divide by the nominal run cap."
+  },
+  "broker": {
+    "input": "Four paired measurements per size. One outstanding reservation and equal, concurrent requests across nine project names. A smaller funded caller also completes before the holder releases. All callers settle in the real broker.",
+    "bursts": [
+      {
+        "equal_waiters": 9,
+        "durable_receipts_per_run": 11,
+        "before": {
+          "refused_sqlite_checks_per_arrival_wave": [
+            9
+          ],
+          "median_arrival_wave_ms": 4.698,
+          "median_whole_wave_ms": 41.134
+        },
+        "after": {
+          "refused_sqlite_checks_per_arrival_wave": [
+            1
+          ],
+          "median_arrival_wave_ms": 2.41,
+          "median_whole_wave_ms": 41.026
+        }
+      },
+      {
+        "equal_waiters": 27,
+        "durable_receipts_per_run": 29,
+        "before": {
+          "refused_sqlite_checks_per_arrival_wave": [
+            27
+          ],
+          "median_arrival_wave_ms": 13.322,
+          "median_whole_wave_ms": 117.429
+        },
+        "after": {
+          "refused_sqlite_checks_per_arrival_wave": [
+            1
+          ],
+          "median_arrival_wave_ms": 6.634,
+          "median_whole_wave_ms": 113.597
+        }
+      },
+      {
+        "equal_waiters": 81,
+        "durable_receipts_per_run": 83,
+        "before": {
+          "refused_sqlite_checks_per_arrival_wave": [
+            81
+          ],
+          "median_arrival_wave_ms": 45.431,
+          "median_whole_wave_ms": 382.231
+        },
+        "after": {
+          "refused_sqlite_checks_per_arrival_wave": [
+            1
+          ],
+          "median_arrival_wave_ms": 16.699,
+          "median_whole_wave_ms": 359.137
+        }
+      }
+    ],
+    "health_check": {
+      "settled_successes_in_ledger": 340000,
+      "rows_read_on_first_three_qualifying_errors": [
+        1,
+        2,
+        3
+      ],
+      "other_project_round_trip_ms": [
+        3.215,
+        4.346,
+        3.095
+      ]
+    }
+  },
+  "native_preflights": {
+    "scope": "Two runs with the same production code and the common preflight child wait selected for comparison. All services are real. Each run includes one native MemOS write and exact original readback. Hosted inference is disabled.",
+    "previous": {
+      "services": 9,
+      "native_read_and_shutdown_wall_s": 53.507,
+      "parent_polling_sleeps_at_probe_exit": 107,
+      "fallback_signals": 0,
+      "memos_source_sha256": "b15e6b3b5a04ff06aaa60fd069d57c3eb483a181f98167d311084adaaa5f9cd4"
+    },
+    "current": {
+      "services": 9,
+      "native_read_and_shutdown_wall_s": 48.061,
+      "parent_polling_sleeps_at_probe_exit": 0,
+      "fallback_signals": 0,
+      "memos_source_sha256": "b15e6b3b5a04ff06aaa60fd069d57c3eb483a181f98167d311084adaaa5f9cd4"
+    }
+  },
+  "earlier_frozen_grade_coverage": {
+    "scope": "Union of primary grade files at the same frozen question ID and claim contract across six retained paid cohorts. Source transport, provider and provenance settings can differ. Counts describe evidence availability; they do not establish simultaneous completion or quality equivalence.",
+    "possible": 153,
+    "distinct_with_grade": 137,
+    "replayed": {
+      "identical_initial_grades": 156,
+      "criteria": 507,
+      "model_responses_used": 156,
+      "complete_original_evidence": 106
+    },
+    "missing_by_provider": {
+      "memcal": [],
+      "mem0": [],
+      "hindsight": [
+        "rejected-pizza-option"
+      ],
+      "supermemory": [
+        "key-not-needed",
+        "key-prior-offer",
+        "jen-upcoming",
+        "jen-distinct-calls"
+      ],
+      "honcho": [
+        "maya-change-history",
+        "rejected-pizza-option",
+        "leo-cover"
+      ],
+      "openviking": [
+        "pond-final",
+        "separate-arrangements",
+        "ben-current",
+        "ben-no-duplicate",
+        "jen-upcoming",
+        "jen-distinct-calls",
+        "pizza-distinct-count"
+      ],
+      "reme": [],
+      "cognee": [
+        "pickup-not-meeting"
+      ],
+      "memos": []
+    },
+    "nine_provider_audit_errors": 46,
+    "three_provider_audit": "pass"
+  },
+  "openrouter": {
+    "observed_at": "2026-12-05T00:39:02.338511+00:00",
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "endpoint": "deepinfra/fp8/flex",
+    "default_bound_usd": "0.1438646272",
+    "guaranteed_room_usd": "0.082742897920",
+    "can_fund_full_default_request": false
+  },
+  "implementation_suite": "2357 passed, 20 skipped, 29 subtests passed in 290.17s (0:04:50)",
+  "local_study": "artifacts/experiments/latency-20261204/broker-contention",
+  "study_file_sha256": {
+    "before.json": "12491c21eaa50c7f09d4f4ce2e9d6b2ea23443c3b2684676360025e7c1c18252",
+    "bounds.py": "6633af70fb8c3ed4e22a8f6006bae3af0c825480fab55002d05b679c51cf0de8",
+    "coverage.py": "7364ae1677b23035d0f929d8eaf6429f98cfb273ea49e9c273059c264132b213",
+    "frozen-coverage.json": "aa13c3caf08a112721c2857bbe923227630572786c26f1a930f662e2ccbea5d5",
+    "frozen-runtime-bound.json": "ef529589a8290fdb233d9741c1fe9ec5db01ec937ee2b3953b5c9cf4f4bca421",
+    "measure.py": "8fa317eb2d0b6067d328fa440b9be41efef8c87231233cd7516f5969c1634650",
+    "native.py": "f68b3e8108cd5373b7167bff3ab7b27a550313c55a0af6f9cdc327ecbff1a192",
+    "nine-native-current.json": "dcc5299dfee0856f3019a7bb70269a60473d72b3fa8723c669dfb48ae32be091",
+    "nine-native-previous.json": "f97e710cc18b1da524016d64c5a12ec2f079cdd182aa141d842a227420d3c138",
+    "paired-bursts.json": "c80a75f4274904ebb900f66ebcda16c9d6ada89d4ba1411cdb1781d57c1cd3dd",
+    "paired.py": "277602a0e73fe1905275042973506a574af57cbfb006ffab7807c9b7371c43f6",
+    "prepared.json": "de13de4c8a92eab4b899b2659129497aa73f0ed32b975a674a25598c0a22fbeb",
+    "probe-polls-current.json": "1cc3281800049f7aa18c611362e0774af413e74cb977cd0a43842f3f0895baa7",
+    "probe-polls-previous.json": "a45425375b2f301492528612c6326307bf500fc9f27f61dbd73ecdb9542b937f",
+    "retained-grades.json": "5f93285f0ba110c20b71f2894a40ea3c6dfbdcd357e91da0b571f77a3a4f5574",
+    "retained-nine.json": "b219f543e0d5b58567a34c6bba470ba000d0b5075f127a609ede725903bf0e82",
+    "retained-three.json": "59cbc60e5695b9de387ca2548657b74677be6b12ab8ce428622af9add8eccc06",
+    "route.json": "3f1e5badd54f4bdd21d69e7c1ddc2465e7b822241cacbaaa3c16855afd725093",
+    "suite.txt": "66d10b8eb00b13699d728e1587fda917bf9550a641894f254f360da1777f714a"
+  }
+}

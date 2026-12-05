@@ -19,7 +19,7 @@ from pacbench.workflows.native import NativeAccount, native_chat_closed, receipt
 from pacbench.workflows.progress import process_identity
 from provider_adapters.cognee_capture_witness import matched_turns, originals, session_index
 from provider_adapters.cognee_checkpoint import verify_turn
-from provider_adapters.cognee_completion import pipeline_rows, require_idle
+from provider_adapters.cognee_completion import pipeline_ids, pipeline_rows, require_idle
 from provider_adapters.cognee_documents import import_completed_document
 from provider_adapters.cognee_local import QualificationError
 
@@ -34,7 +34,7 @@ class CogneeAccount(NativeAccount):
         return surface
 
     def end_chat(self, sid):
-        self.witness.prior_close[sid] = [row['id'] for row in pipeline_rows(self.witness.root)]
+        self.witness.prior_close[sid] = pipeline_ids(self.witness.root)
         return super().end_chat(sid)
 
 

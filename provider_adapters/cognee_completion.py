@@ -5,9 +5,18 @@ from pathlib import Path
 from .cognee_local import QualificationError
 
 
-def pipeline_rows(root):
+def _database(root):
     db = (Path(root) / 'cognee-system/databases/cognee_db').resolve()
-    with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as connection:
+    return closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True))
+
+
+def pipeline_ids(root):
+    with _database(root) as connection:
+        return [ident for ident, in connection.execute('select id from pipeline_runs')]
+
+
+def pipeline_rows(root):
+    with _database(root) as connection:
         connection.row_factory = sqlite3.Row
         return [dict(r) for r in connection.execute(
             'select id,pipeline_run_id,operation_name,status,outcome,ended_at,background from pipeline_runs order by created_at')]
@@ -25,7 +34,7 @@ def terminals(rows):
     return runs.values()
 
 
-def completed(rows, prior_ids):
+def completed(rows, prior_ids=()):
     current = terminals(row for row in rows if row['id'] not in prior_ids)
     for row in current:
         if row and row['outcome'] != 'succeeded':

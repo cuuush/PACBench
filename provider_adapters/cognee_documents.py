@@ -37,10 +37,10 @@ def import_completed_document(backend, root, endpoint, dataset, text, prior, cap
     result = qualify_incremental_document(backend, service_url=endpoint, dataset=dataset,
         text=text, prior=prior, processing_status=processing_status, timeout=1800,
         native_captures=captures, blocking_upload=upload_document, root=root)
-    rows = pipeline_rows(root)
-    if not completed(rows, prior_ids):
+    rows = [r for r in pipeline_rows(root) if r['id'] not in prior_ids]
+    if not completed(rows):
         raise QualificationError('Completed native import lacks automatic improve evidence')
-    return result, [r for r in rows if r['id'] not in prior_ids]
+    return result, rows
 
 
 def prior_sources(root):

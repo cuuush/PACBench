@@ -1,0 +1,272 @@
+{
+  "implementation_commit": "1560ec5fdc45ba2527923c16d29e3045ae099257",
+  "base_commit": "ccebf5a310702faf8a74c3262b7ecea7865fbb4d",
+  "frozen_week": {
+    "messages": 80,
+    "source_days": 6,
+    "questions_per_provider": 17,
+    "criteria_per_provider": 52,
+    "providers": 9,
+    "expected_initial_answers": 153,
+    "expected_criteria": 468,
+    "visible_document_imports_per_arm": 1,
+    "corpus_hash": "3dd1dcc8c220c67d8ba3cdf383c05a122bd807775442bda5544dfa2ab7e6b22c"
+  },
+  "live_frozen_runs": {
+    "all-providers": {
+      "elapsed_s": 2199.119,
+      "initials_with_verified_answer": 98,
+      "initial_grades_by_15m": 39,
+      "initial_grades": 97,
+      "evidence_grades": 67,
+      "settled_calls": 645,
+      "settled_usd": "0.300285190016",
+      "providers": {
+        "cognee": {
+          "graded_by_15m": 0,
+          "initial_grades": 0,
+          "evidence_grades": 0,
+          "ingestion_s": [
+            1800.83
+          ]
+        },
+        "hindsight": {
+          "graded_by_15m": 4,
+          "initial_grades": 16,
+          "evidence_grades": 15
+        },
+        "honcho": {
+          "graded_by_15m": 0,
+          "initial_grades": 0,
+          "evidence_grades": 0,
+          "startup_error": "Native setup failed: RuntimeError: Native API and database did not adopt the same provider clock"
+        },
+        "mem0": {
+          "graded_by_15m": 7,
+          "initial_grades": 17,
+          "evidence_grades": 17
+        },
+        "memcal": {
+          "graded_by_15m": 4,
+          "initial_grades": 17,
+          "evidence_grades": 7
+        },
+        "memos": {
+          "graded_by_15m": 6,
+          "initial_grades": 7,
+          "evidence_grades": 2
+        },
+        "openviking": {
+          "graded_by_15m": 4,
+          "initial_grades": 10,
+          "evidence_grades": 7
+        },
+        "reme": {
+          "graded_by_15m": 9,
+          "initial_grades": 17,
+          "evidence_grades": 13
+        },
+        "supermemory": {
+          "graded_by_15m": 5,
+          "initial_grades": 13,
+          "evidence_grades": 6
+        }
+      }
+    },
+    "shared-window-week": {
+      "elapsed_s": 734.122,
+      "initial_grades_by_15m": 0,
+      "initial_grades": 0,
+      "stop_reason": "budget_refused"
+    }
+  },
+  "budget_usd": {
+    "user_cap_usd": "20",
+    "cumulative_upper_usd": "19.917257102080",
+    "remaining_headroom_lower_usd": "0.082742897920",
+    "unrecovered_prior_run_maximum_reserved_usd": "5.50",
+    "last_frozen_request_reservation_usd": "0.1438646272"
+  },
+  "first_request_wait_in_original_run": {
+    "count": 98,
+    "window_sum_s": 2184.62,
+    "no_headroom_sum_s": 2179.397,
+    "within_100ms_of_other_settlement": 95
+  },
+  "frozen_replay": {
+    "cohorts": 6,
+    "identical_initial_grades": 156,
+    "criteria": 507,
+    "model_responses_used": 156,
+    "complete_original_evidence": 106,
+    "passing_native_audit_subset": [
+      "mem0",
+      "memcal",
+      "reme"
+    ],
+    "all_provider_native_audit_state": "fail",
+    "all_provider_native_audit_error_count": 46
+  },
+  "authored_judge": {
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "endpoint": "deepinfra/fp8/flex",
+    "distinct_responses": {
+      "low": {
+        "answers": 152,
+        "exact_answers": 151,
+        "facts": 281,
+        "correct_facts": 280,
+        "median_request_s": 1.430342
+      },
+      "none": {
+        "answers": 152,
+        "exact_answers": 151,
+        "facts": 281,
+        "correct_facts": 280,
+        "median_request_s": 0.6428745
+      }
+    },
+    "retained_native_responses": {
+      "low": {
+        "answers": 11,
+        "exact_answers": 11,
+        "facts": 22,
+        "correct_facts": 22
+      },
+      "none": {
+        "answers": 11,
+        "exact_answers": 11,
+        "facts": 22,
+        "correct_facts": 22
+      }
+    },
+    "queue_replay": {
+      "facts": 30,
+      "hosted_calls": 0,
+      "measurements": [
+        {
+          "case": "previous",
+          "peak_busy_judges": 2,
+          "elapsed_s": 10.614730041997973,
+          "receipts": 18
+        },
+        {
+          "case": "current",
+          "peak_busy_judges": 3,
+          "elapsed_s": 7.470488018996548,
+          "receipts": 18
+        },
+        {
+          "case": "current",
+          "peak_busy_judges": 3,
+          "elapsed_s": 7.445745737000834,
+          "receipts": 18
+        },
+        {
+          "case": "previous",
+          "peak_busy_judges": 2,
+          "elapsed_s": 10.563987047993578,
+          "receipts": 18
+        }
+      ],
+      "recorded_service_s": 20.734175
+    },
+    "reviewed_two_question_corpus": {
+      "corpus_hash": "498e8f4f62ce68e2f1033bcad9451d494c8b9cce2f137e9f1116a3bda80c1a1c",
+      "reviewed_questions": [
+        "pizza-final-details",
+        "pizza-lunch-street"
+      ]
+    }
+  },
+  "local_native_preflight_and_shutdown": {
+    "elapsed_s": 46.84351494000293,
+    "providers_with_read_and_cleanup": [
+      "cognee",
+      "hindsight",
+      "honcho",
+      "mem0",
+      "memcal",
+      "memos",
+      "openviking",
+      "reme",
+      "supermemory"
+    ],
+    "memos_fixture_source_rows": 80,
+    "openviking_queue_drain": {
+      "initial_state": "busy",
+      "state": "ready"
+    },
+    "openviking_shutdown_s": 10.953060333005851
+  },
+  "supermemory_retained_startup_log_bytes_read": {
+    "previous": [
+      1474594477,
+      1474671304
+    ],
+    "current": [
+      1420,
+      1420
+    ]
+  },
+  "scale": {
+    "session_bookkeeping": {
+      "days": 500,
+      "questions": 20000,
+      "model_requests": 0,
+      "seconds_without_judge_history": 0.1291519549995428
+    },
+    "retained_judge_receipts": {
+      "trials": 20000,
+      "questions_per_trial": 18,
+      "criteria_per_trial": 30,
+      "workers": 4,
+      "verified_grades": 360000,
+      "verified_fact_decisions": 600000,
+      "wall_seconds": 20.54461475800781,
+      "additional_model_requests": 0,
+      "fresh_provider_responses": 0
+    },
+    "durable_source_and_grade_queue": {
+      "runner": "python3 -m scripts.check_workflow_scale OUTPUT --days 500",
+      "fixture_days": 500,
+      "documents": 1000,
+      "turns": 10000,
+      "graded_fixture_criteria": 40000,
+      "source_plan_sha256": "888b252d5c3ed646d7784e093e1ffd2715129ea89ad29a224dcf0749a0d480d8",
+      "elapsed_seconds": 38.56287124699156
+    }
+  },
+  "implementation_test_suite": "2357 passed, 20 skipped, 29 subtests passed in 297.08s (0:04:57)",
+  "source_sha256": {
+    "all-providers-metrics.json": "54221af61fe90f1cc719e8d100a61257b6b7424674604de33d0ab05e4ec54887",
+    "authored-native-judge/quality.json": "cb786d56d4b79342ba0c7f240945858f5fa95d598e81dd8db38f754133676e4e",
+    "authored-native-judge/source-review/proof.json": "02125cbae642c8a6bc5be4e6182259580aa3e9e4d05c7168ae3b52e8835688a1",
+    "historical-native-actor-headroom.json": "41b1aad515462b303b16593eeb6ae92f9f2262531948a3c5d918647f77422c26",
+    "native-startup-and-judges-verified.json": "f1bfd8db690ce91244a4a099074bd3a56b99f983df4f806e8510f289b499cf0d",
+    "native-startup-and-judges/frozen-plan/summary.json": "406f8f78536c9d759a0d4b8d05e620389e26018a9cc4fd10e2b54390bf6b41a8",
+    "native-startup-and-judges/history-scale.json": "3650fca3d14682eb962d109ab694a00908a09af64ce59e969aab544f52a29c91",
+    "native-startup-and-judges/judge-queue.json": "cc0cd90cc584814fb1b39fd8297ef23a7983ad3abc87bb8eb298e4358a7ac6aa",
+    "native-startup-and-judges/native-grade-scale.json": "e63f62425ae1bee7c175b1d6668de43cd344cfa52c3b1bdee7b7a9d87c54374d",
+    "native-startup-and-judges/nine-native.json": "ad9af2a7c13a53f6f03476fdb2addd5c34750c6ba0cb44b778677dc8cd192203",
+    "native-startup-and-judges/provider-times.json": "2c20fac3cacdb08f85f447d1b91ceb20dc950d83e55fbd014e2047331ba30f8e",
+    "native-startup-and-judges/retained-grades.json": "5f93285f0ba110c20b71f2894a40ea3c6dfbdcd357e91da0b571f77a3a4f5574",
+    "native-startup-and-judges/retained-nine.json": "b219f543e0d5b58567a34c6bba470ba000d0b5075f127a609ede725903bf0e82",
+    "native-startup-and-judges/retained-supermemory.json": "27ef6815d8ea79fd482cea71e230d0e7c5105c7f88ec9f5e1f806c8b2e3dfd65",
+    "native-startup-and-judges/retained-three.json": "59cbc60e5695b9de387ca2548657b74677be6b12ab8ce428622af9add8eccc06",
+    "runtime-results.json": "d162fcdbeaedd1607b99b2d2e640d1a63b2b559fe92458c3712bbf4a379443f1",
+    "shared-window-week-metrics.json": "8d47e0ab698ac2bafc6a10bff72957bec095dfbe09ab356d110c96104b865e5d"
+  },
+  "focused_live_runs": {
+    "honcho-cognee": {
+      "cognee": {
+        "initial_grades": 14
+      }
+    },
+    "honcho-document": {
+      "honcho": {
+        "initial_grades": 14
+      }
+    }
+  }
+}
